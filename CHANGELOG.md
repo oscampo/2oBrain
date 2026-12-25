@@ -5,6 +5,25 @@ compara el `VERSION` local contra el último tag de `oscampo/2oBrain` --
 lee esto antes de aplicar una actualización para saber qué esperar, no
 asumas que es solo un número.
 
+## v0.12.7 (2026-12-25)
+
+**El hook de saludo (`greeting-gate.mjs`) por fin avisa.** Leía el mensaje del
+campo `user_prompt`, pero Claude Code lo envía en `prompt`. El hook terminaba sin
+error y sin hacer nada, así que la revisión de `HEARTBEAT.md` al empezar el día
+dependía de que Claude se acordara.
+
+- **Campo corregido**: lee `prompt`. Si algún día falta, el hook sale con un error
+  visible, que no bloquea el mensaje, en vez de callar.
+- **Fecha local**: el límite de un aviso por día usaba la fecha UTC. En Bogotá, un
+  saludo después de las 7 p. m. quedaba anotado con la fecha del día siguiente y
+  callaba el de la mañana.
+- **Estado dañado**: si `state/greeting-gate-state.local.json` no se puede leer, avisa
+  igual y no sobrescribe el archivo.
+
+Para actualizar: basta con traer el código, si ya tenías activado el hook
+`UserPromptSubmit`. No hace falta `apply-schema.mjs` ni redesplegar la Edge Function.
+Espera un recordatorio nuevo en el primer saludo de cada día.
+
 ## v0.12.6 (2026-11-09)
 
 **Completa v0.12.5: también deja rastro cuando falta la key.** v0.12.5 registró

@@ -36,26 +36,47 @@ process.stdin.on('end', () => {
     process.exit(0); // sin JSON válido, no bloquear nada
   }
 
-  const prompt = payload.user_prompt ?? '';
-  if (!GREETING_PATTERN.test(prompt)) {
+  // El campo se llama `prompt` (code.claude.com/docs/en/hooks.md). Hasta el
+  // 2026-12-25 aquí se leía `user_prompt`, que no existe: el hook nunca avisó y
+  // tampoco falló. Por eso, si el campo falta, ahora sale con error visible
+  // (código 1 no bloquea el mensaje).
+  if (typeof payload.prompt !== 'string') {
+    console.error('greeting-gate: Claude Code no envió el campo "prompt"; revisa si cambió el formato del hook UserPromptSubmit.');
+    process.exit(1);
+  }
+  if (!GREETING_PATTERN.test(payload.prompt)) {
     process.exit(0); // no parece un saludo de arranque de día, no interferir
   }
 
   const statePath = new URL('../../state/greeting-gate-state.local.json', import.meta.url);
-  const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {};
+  // Un estado ilegible no debe callar el aviso: se avisa igual y no se
+  // sobrescribe, para no perder lo que tenga adentro.
+  let state = {};
+  let readable = true;
+  if (existsSync(statePath)) {
+    try {
+      state = JSON.parse(readFileSync(statePath, 'utf8'));
+    } catch {
+      readable = false;
+    }
+  }
 
-  const today = new Date().toISOString().slice(0, 10); // fecha calendario, no hora -- el cooldown es "una vez por día"
+  // Fecha local, no toISOString() (UTC): en Bogotá, un saludo después de las
+  // 7 p. m. quedaba con la fecha de mañana y callaba el de la mañana siguiente.
+  const now = new Date();
+  const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
   if (state.lastDate === today) {
     process.exit(0); // ya se disparó hoy, un segundo saludo no debe repetir el recordatorio
   }
 
   state.lastDate = today;
-  try { writeFileSync(statePath, JSON.stringify(state, null, 2)); } catch {}
+  if (readable) {
+    try { writeFileSync(statePath, JSON.stringify(state, null, 2)); } catch {}
+  }
 
   console.log(JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'UserPromptSubmit',
-      permissionDecision: 'allow',
       additionalContext:
         'Esto suena a arranque del día (primer saludo de hoy). Antes de responder al mensaje, revisa el ' +
         'due-job list de HEARTBEAT.md (si existe y tiene jobs habilitados) y actúa según su contrato de ' +
