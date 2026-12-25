@@ -2,7 +2,7 @@
 //
 // Uso:
 //   node remember.mjs --claim "..." --date YYYY-MM-DD --source "..." [--kind fact|event|commitment]
-//     [--memory recuerdo1,recuerdo2] [--confidence 0.9] [--supersedes 12,15] [--complements 12]
+//     --memory recuerdo1,recuerdo2 [--confidence 0.9] [--supersedes 12,15] [--complements 12]
 //     [--distinct] [--confirm-date] [--source-at ISO8601] [--queue-proposals] [--suggest-labels]
 //
 // Flujo:
@@ -41,8 +41,9 @@ const SIMILARITY_THRESHOLD = 0.6;
 const KINDS = ['fact', 'event', 'commitment'];
 const USAGE =
   'Uso:\n  node remember.mjs --claim "..." --date YYYY-MM-DD --source "..." [--kind fact|event|commitment] ' +
-  '[--memory recuerdo1,recuerdo2] [--confidence 1.0] [--supersedes id,id] [--complements id] [--distinct] ' +
-  '[--confirm-date] [--source-at ISO8601] [--queue-proposals] [--suggest-labels]';
+  '--memory recuerdo1,recuerdo2 [--confidence 1.0] [--supersedes id,id] [--complements id] [--distinct] ' +
+  '[--confirm-date] [--source-at ISO8601] [--queue-proposals] [--suggest-labels]\n' +
+  'Sin --memory no se guarda nada: solo sugiere un recuerdo (salvo con --queue-proposals).';
 
 const providerLabel = (p) => (p === 'openrouter' ? 'OpenRouter' : p === 'gemini' ? 'Gemini' : 'Ollama Cloud');
 const truncateClaim = (claim, max = 15) => {

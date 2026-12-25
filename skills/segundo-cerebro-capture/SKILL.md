@@ -38,31 +38,35 @@ node remember.mjs \
   --date YYYY-MM-DD \
   --source "de dónde salió: sesión de tal fecha, verificación en vivo, correo, etc." \
   --kind fact \
-  --memory recuerdo-si-aplica
+  --memory recuerdo-existente
 ```
 
 `--date` y `--source` son obligatorios, el esquema de la base los exige
 (`NOT NULL`), el script rechaza la llamada si faltan o si la fecha no tiene
-formato `YYYY-MM-DD`. No hay forma de guardar un registro sin ambos.
+formato `YYYY-MM-DD`. No hay forma de guardar un registro sin ambos. Si la fecha no es
+la de hoy, el script también la rechaza hasta que agregues `--confirm-date`.
 
 `--kind` acepta `fact` (default), `event`, `commitment`.
 
-`--memory` es opcional (uno o varios separados por coma), agrupa el registro
+`--memory` es obligatorio (uno o varios separados por coma): agrupa el registro
 bajo un recuerdo existente en la tabla `memories` (ver `node scripts/db/list-memories.mjs`
-para la lista vigente). Desde v0.11.0 `remember.mjs` liga solo los recuerdos
+para la lista vigente). Sin él, el script no guarda: solo sugiere un recuerdo y pide
+repetir la llamada. Desde v0.11.0 `remember.mjs` liga solo los recuerdos
 que existen: uno que no existe queda como propuesta de recuerdo nuevo (igual que lo
 que sugiera el clasificador), y solo el usuario la acepta, en el dashboard o con
 `garden.mjs --proposal <id> accept`. Si la respuesta trae propuestas pendientes,
-muéstraselas tal cual; nunca las aceptes por tu cuenta. Si el registro no
-pertenece a ningún proyecto/persona específico, se omite `--memory` por
-completo, no es obligatorio a nivel de esquema.
+muéstraselas tal cual; nunca las aceptes por tu cuenta. Al menos uno de los
+recuerdos de `--memory` tiene que existir: para pedir uno nuevo, ponlo junto a uno
+existente. Si ninguno sirve (por ejemplo, en una instalación nueva), pregúntale al
+usuario y, con su sí, créalo antes con `node scripts/db/create-memory.mjs --name <nombre>`.
 
 ## Si el script se niega a insertar (registro parecido detectado)
 
 `remember.mjs` busca por embedding entre los registros vigentes antes de
-insertar. Si encuentra alguno con similitud alta, se niega a insertar en
-silencio y muestra los candidatos con su id, hay que resolver explícito,
-no hay ruta por defecto:
+insertar. Si encuentra alguno parecido, primero decide un clasificador: reemplaza,
+complementa, es distinto, o es redundante. Lee lo que imprime: puede haber
+reemplazado un registro. Solo si no tiene confianza suficiente se niega a insertar
+y muestra los candidatos con su id, para que lo resuelvas tú:
 
 - **Reemplaza uno o más**: `--supersedes 12,15` (marca esos ids como
   reemplazados y los saca de las consultas por defecto).
@@ -78,9 +82,10 @@ existe y no aporta nada propio, el clasificador lo resuelve solo como
 "redundante": responde `Ya cubierto por #N, no se inserta` y sale con código
 0, no hay nada que hacer.
 
-No hay una tercera opción de "ignorar y seguir", el gate existe
-precisamente para que una contradicción no quede coexistiendo sin que
-alguien la haya visto y decidido.
+`--supersedes` y `--complements` solo aceptan ids que hayan salido entre los
+parecidos; para reemplazar otro, guarda el registro y usa `supersede-record.mjs`.
+No hay opción de "ignorar y seguir": el gate existe para que una contradicción no
+quede coexistiendo sin que alguien la haya visto y decidido.
 
 Si conoces la hora real del evento que describe el registro (no cuándo
 lo guardas), pasa `--source-at` con un instante ISO 8601 (por ejemplo

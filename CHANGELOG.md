@@ -5,6 +5,26 @@ compara el `VERSION` local contra el último tag de `oscampo/2oBrain` --
 lee esto antes de aplicar una actualización para saber qué esperar, no
 asumas que es solo un número.
 
+## v0.12.9 (2026-12-25)
+
+**Las instrucciones de captura ya piden `--memory`.** `remember.mjs` no guarda un
+registro sin `--memory`, pero la skill decía que era opcional, y `CLAUDE.md` y el
+aviso del hook `Stop` mostraban el comando sin él. No se perdía nada: el script se
+negaba, sugería un recuerdo y había que repetir la llamada.
+
+- **Comando completo** en las dos copias de la skill `segundo-cerebro-capture`, en
+  `CLAUDE.md` (modo silencioso y no silencioso), en el aviso del hook y en la ayuda de
+  `remember.mjs`.
+- **Recuerdos nuevos**: la skill explica que al menos un recuerdo de `--memory` debe
+  existir, y que en una instalación nueva se crea antes con `create-memory.mjs`, con el
+  sí del usuario.
+- **Fechas y duplicados**: la skill menciona `--confirm-date` y aclara que un
+  clasificador decide primero y puede reemplazar un registro sin preguntar.
+
+Para actualizar: trae el código. Si tienes un `CLAUDE.md` propio, copia la sección
+"Protocolo del hook Stop". Solo cambian textos: no hace falta `apply-schema.mjs` ni
+redesplegar la Edge Function.
+
 ## v0.12.8 (2026-12-25)
 
 **La instalación desde cero ya funciona.** `apply-schema.mjs` fallaba en una

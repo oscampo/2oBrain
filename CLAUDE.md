@@ -113,8 +113,11 @@ algo capturable en la conversación que TÚ debas guardar a mano (una decisión
 cerrada, una corrección, un registro con fecha); lo rutinario de esa ventana
 ya lo cubre la extracción en segundo plano, esto es sobre lo que ella no
 puede ver o resolver. Guarda cada uno con `node scripts/db/remember.mjs
---claim "..." --date YYYY-MM-DD --source "..."`, sin narrar la revisión
-aparte. Ninguna etiqueta se aplica sin que el usuario la acepte (desde v0.11.0,
+--claim "..." --date YYYY-MM-DD --source "..." --memory <recuerdo existente>`,
+sin narrar la revisión aparte. `--memory` es obligatorio: sin él el script no guarda
+nada, solo sugiere un recuerdo (lista: `scripts/db/list-memories.mjs`). Si la fecha no
+es la de hoy, agrega `--confirm-date`. Ninguna etiqueta se aplica sin que el usuario
+la acepte (desde v0.11.0,
 ver `memory_proposals` en `scripts/db/schema.sql`): `remember.mjs` liga solo los
 recuerdos de `--memory` que existen y deja como propuesta pendiente lo demás (un
 recuerdo que no existe, o lo que sugiera el clasificador). Si la respuesta trae
@@ -131,9 +134,10 @@ continúa normal.
 **Modo no-silencioso** (`SILENT = false`): revisa esta conversación. Si hubo una
 decisión cerrada, una corrección o un registro con fecha que valga la pena
 recordar, captúralo ahora con `node scripts/db/remember.mjs --claim "..."
---date YYYY-MM-DD --source "..."` (agrega `--memory nombre-de-recuerdo` si
-aplica, ver `scripts/db/list-memories.mjs`; un recuerdo nuevo se pide en
-`--memory` y queda como propuesta para que el usuario la acepte). Si no hay nada capturable, dilo explícitamente y
+--date YYYY-MM-DD --source "..." --memory <recuerdo existente>` (`--memory` es
+obligatorio, ver `scripts/db/list-memories.mjs`; un recuerdo nuevo se pide ahí junto a
+uno existente y queda como propuesta para que el usuario la acepte). Si no hay nada
+capturable, dilo explícitamente y
 continúa.
 
 **Chequeo de skill** (aplica en ambos modos, además de lo anterior): evalúa

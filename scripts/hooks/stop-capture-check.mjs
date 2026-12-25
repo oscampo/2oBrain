@@ -297,7 +297,7 @@ process.stdin.on('end', async () => {
   const reason =
     `Aplica el protocolo de captura del hook Stop (CLAUDE.md § "Protocolo del hook Stop", ${modeLabel}). ` +
     'Si esa sección no existe en tu CLAUDE.md, revisa si hubo algo capturable en esta conversación y guárdalo ' +
-    'con node scripts/db/remember.mjs --claim "..." --date YYYY-MM-DD --source "...".' +
+    'con node scripts/db/remember.mjs --claim "..." --date YYYY-MM-DD --source "..." --memory <recuerdo existente>.' +
     candidateBlock;
 
   console.log(JSON.stringify({ decision: 'block', reason }));
