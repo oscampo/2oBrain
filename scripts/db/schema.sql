@@ -161,6 +161,28 @@ create table if not exists memories (
 -- lo excluyen siempre. Se marca a mano, nunca se infiere.
 alter table memories add column if not exists is_meta boolean not null default false;
 
+-- Fase 3: registros atomicos con fecha y fuente OBLIGATORIAS (nunca
+-- nullable), la fecha se captura al momento de escribir, nunca se adivina
+-- despues sobre texto libre (principio 2 del plano), y ningun registro
+-- existe sin saber de donde salio (principio 3).
+
+create table if not exists records (
+  id bigint generated always as identity primary key,
+  page_slug text references pages(slug) on delete set null,
+  claim text not null,
+  kind text not null default 'fact',
+  date date not null,
+  source text not null,
+  confidence real not null default 1.0,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists records_page_slug_idx on records (page_slug);
+create index if not exists records_date_idx on records (date);
+
+-- `records` va antes de `record_memories` porque esta la referencia: con el
+-- orden anterior este archivo fallaba en una base vacia (corregido en v0.12.8).
+
 -- Tabla de union many-to-many: un registro puede pertenecer a varias
 -- recuerdos (ej. algo sobre Jane Doe que tambien es sobre atlas-2026),
 -- decision 2026-08-29 tras notar que un recuerdo de columna unica forzaria
@@ -253,25 +275,6 @@ alter table record_memories enable row level security;
 alter table pages enable row level security;
 alter table records enable row level security;
 alter table memories enable row level security;
-
--- Fase 3: registros atomicos con fecha y fuente OBLIGATORIAS (nunca
--- nullable), la fecha se captura al momento de escribir, nunca se adivina
--- despues sobre texto libre (principio 2 del plano), y ningun registro
--- existe sin saber de donde salio (principio 3).
-
-create table if not exists records (
-  id bigint generated always as identity primary key,
-  page_slug text references pages(slug) on delete set null,
-  claim text not null,
-  kind text not null default 'fact',
-  date date not null,
-  source text not null,
-  confidence real not null default 1.0,
-  created_at timestamptz not null default now()
-);
-
-create index if not exists records_page_slug_idx on records (page_slug);
-create index if not exists records_date_idx on records (date);
 
 -- Fase 4: deteccion de contradicciones al momento de escribir un registro,
 -- no basta con confiar en que quien capture recuerde buscar antes, el gate

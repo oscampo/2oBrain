@@ -5,6 +5,24 @@ compara el `VERSION` local contra el último tag de `oscampo/2oBrain` --
 lee esto antes de aplicar una actualización para saber qué esperar, no
 asumas que es solo un número.
 
+## v0.12.8 (2026-12-25)
+
+**La instalación desde cero ya funciona.** `apply-schema.mjs` fallaba en una
+base vacía con `relation "records" does not exist`, porque `schema.sql` creaba
+`record_memories`, que depende de `records`, antes que `records`. Pasaba en todas las
+versiones publicadas desde v0.1.0.
+
+- **Orden corregido**: `records` y sus dos primeros índices se crean antes que
+  `record_memories`. Ninguna tabla, columna, función ni índice cambia.
+- **Probado** en un esquema vacío y aislado: instala sin errores, aplicarlo dos veces
+  no cambia nada, y actualizar desde cada versión anterior conserva los datos de
+  ejemplo. No se probó en un proyecto de Supabase recién creado.
+
+Para actualizar: si ya tienes la base instalada, no hagas nada más que traer el
+código. No hace falta `apply-schema.mjs` ni redesplegar la Edge Function, aunque el
+diff toque `schema.sql`. Si tu instalación se quedó en ese error, corre
+`apply-schema.mjs` otra vez.
+
 ## v0.12.7 (2026-12-25)
 
 **El hook de saludo (`greeting-gate.mjs`) por fin avisa.** Leía el mensaje del
