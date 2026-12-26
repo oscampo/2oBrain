@@ -27,6 +27,7 @@
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { detectNodeMentions } from './lib/detect-memory-mentions.mjs';
+import { fillMemoryEmbeddings } from './lib/memory-embeddings.mjs';
 
 // Recuerdos paraguas (muy amplios: no dicen de que asunto trata un registro). Cada instalacion
 // pone aqui los suyos; vacio = la senal "paraguas" no se usa.
@@ -105,6 +106,7 @@ if (args.includes('--proposal')) {
     await c.query(`update memory_proposals set status = $2, decided_at = now() where id = $1`, [id, decision === 'accept' ? 'accepted' : 'rejected']);
     await c.query('commit');
     console.log(decision === 'accept' ? `Propuesta #${id} aceptada: #${p.record_id} ahora tiene "${linked}".` : `Propuesta #${id} descartada.`);
+    if (decision === 'accept' && p.kind === 'new') await fillMemoryEmbeddings(c);
     await done();
   } catch (err) {
     await c.query('rollback').catch(() => {});

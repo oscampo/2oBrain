@@ -8,6 +8,7 @@
 //   node merge-memories.mjs --from jane-doe --to atlas-2026 --reason "es la colaboración del proyecto Atlas, no solo registros sobre la persona"
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
+import { fillMemoryEmbeddings } from './lib/memory-embeddings.mjs';
 
 function parseArgs(argv) {
   const out = {};
@@ -152,4 +153,5 @@ console.log(`  ${reassigned} fila(s) de record_memories reasignadas.`);
 console.log(`  Alias plegados en "${toLive}": ${foldedAliases.join(', ')}`);
 console.log(`  Motivo: ${args.reason}`);
 
+await fillMemoryEmbeddings(client, { refresh: [toLive] });
 await client.end();

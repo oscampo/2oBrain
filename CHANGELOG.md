@@ -5,6 +5,29 @@ compara el `VERSION` local contra el último tag de `oscampo/2oBrain` --
 lee esto antes de aplicar una actualización para saber qué esperar, no
 asumas que es solo un número.
 
+## v0.12.10 (2026-12-25)
+
+**Los recuerdos nuevos ya reciben su embedding de identidad.** La búsqueda lo usa para
+reconocer de qué recuerdo habla una pregunta aunque no diga su nombre exacto. Solo lo
+generaba `embed-memories.mjs`, que había que correr a mano, y ningún otro script ni
+instrucción lo pedía. Sin él, un recuerdo solo se reconoce si la pregunta trae uno de
+sus alias tal cual, y uno sin alias no se reconoce.
+
+- **Al crear un recuerdo** (`create-memory.mjs`, `edit-record.mjs --create-memory`, o
+  aceptar una propuesta en `garden.mjs` o por MCP) se genera en el momento.
+- **Al cambiar los alias o fusionar recuerdos** se regenera, porque se calcula con el
+  nombre y los alias.
+- **Si el proveedor de embeddings falla**, el recuerdo se guarda igual. Los scripts lo
+  avisan con el comando para reintentar.
+- **`doctor.mjs`** señala los recuerdos vigentes que no lo tienen.
+- **`embed-memories.mjs --all`** los regenera todos, no solo los que faltan.
+- **Probado** con los scripts reales en un esquema vacío y aislado, incluida la caída
+  del proveedor. El cambio de la Edge Function solo pasó la revisión de tipos.
+
+Para actualizar: trae el código, corre una vez `node scripts/db/embed-memories.mjs --all`
+(cubre los que faltan y los que cambiaron de alias) y vuelve a desplegar la Edge
+Function `mcp-server`. No hace falta `apply-schema.mjs`.
+
 ## v0.12.9 (2026-12-25)
 
 **Las instrucciones de captura ya piden `--memory`.** `remember.mjs` no guarda un

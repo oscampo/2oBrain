@@ -1547,6 +1547,16 @@ mcp.tool('decide_memory_proposal', {
             .from('memories')
             .upsert(cleanAliases.length > 0 ? { name, aliases: cleanAliases } : { name }, { onConflict: 'name', ignoreDuplicates: true });
           if (createError) return { content: [{ type: 'text', text: `No se pudo crear el recuerdo: ${createError.message}` }], isError: true };
+          // Embedding de identidad, mismo texto que memoryIdentityText (lib/embed.mjs): sin él
+          // la búsqueda solo detecta el recuerdo por alias exacto. Si falla no se deshace nada:
+          // lo rellena el siguiente script local que cree un recuerdo, o embed-memories.mjs.
+          try {
+            const vector = await embed(cleanAliases.length > 0 ? `${name}, alias: ${cleanAliases.join(', ')}` : name, 'document');
+            const { error: vectorError } = await supabase.from('memories').update({ embedding: vector }).eq('name', name);
+            if (vectorError) throw new Error(vectorError.message);
+          } catch (err) {
+            console.error(`Recuerdo "${name}" sin embedding de identidad: ${err instanceof Error ? err.message : err}`);
+          }
           break;
         }
         if (!m.merged_into || seen.has(name)) break;

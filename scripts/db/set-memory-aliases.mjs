@@ -28,6 +28,7 @@
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { findAliasCollisions } from './lib/check-alias-collision.mjs';
+import { fillMemoryEmbeddings } from './lib/memory-embeddings.mjs';
 
 function parseArgs(argv) {
   const out = {};
@@ -104,4 +105,5 @@ await client.query(`update memories set aliases = $2 where name = $1`, [args.mem
 console.log(`Alias de "${args.memory}": ${merged.length ? merged.join(', ') : '(ninguno)'}`);
 console.log(`Motivo: ${args.reason}`);
 
+await fillMemoryEmbeddings(client, { refresh: [args.memory] });
 await client.end();

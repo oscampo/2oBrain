@@ -29,6 +29,7 @@ import { embed, toVectorLiteral } from './lib/embed.mjs';
 import { resolveLiveMemory, createLink } from './lib/create-link.mjs';
 import { classifyMentionRelationHybrid } from './lib/classify-mention-relation.mjs';
 import { formatFactsBlock } from './lib/format-records.mjs';
+import { fillMemoryEmbeddings } from './lib/memory-embeddings.mjs';
 
 function parseArgs(argv) {
   const out = {};
@@ -194,4 +195,5 @@ if (requestedMemories !== null) console.log(`  memory:  ${beforeMemories.join(',
 for (const advisory of linkAdvisories) console.log(advisory);
 console.log(`Motivo: ${args.reason}`);
 
+if (args['create-memory']) await fillMemoryEmbeddings(client);
 await client.end();

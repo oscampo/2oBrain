@@ -187,6 +187,21 @@ async function resolveLiveMemoryMap() {
 }
 
 {
+  // Sin él, la búsqueda solo detecta el recuerdo por alias exacto.
+  const { rows } = await client.query(
+    `select name from memories where merged_into is null and embedding is null order by name`,
+  );
+  await check({
+    id: 'memories-no-embedding',
+    label: 'recuerdos vigentes con embedding de identidad',
+    rows,
+    describe: (r) => r.name,
+    caseOf: (r) => ({ name: r.name }),
+    hint: 'node scripts/db/embed-memories.mjs',
+  });
+}
+
+{
   const { rows } = await client.query(
     `select id, date, claim from records where date > current_date order by date desc`,
   );

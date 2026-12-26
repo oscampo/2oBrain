@@ -42,6 +42,7 @@ import { classifyNode, CLASSIFIER_CONFIDENCE_THRESHOLD, CLASSIFIER_MODEL } from 
 import { findAliasCollisions } from './lib/check-alias-collision.mjs';
 import { createLink } from './lib/create-link.mjs';
 import { suggestAliases, SUGGESTER_MODEL } from './lib/suggest-aliases.mjs';
+import { fillMemoryEmbeddings } from './lib/memory-embeddings.mjs';
 
 function parseArgs(argv) {
   const out = {};
@@ -216,6 +217,8 @@ if (!process.exitCode) {
       console.log(`Enlazado: ${edgeResult.fromMemory} -> ${edgeResult.toMemory} (pertenece_a).`);
     }
   }
+
+  await fillMemoryEmbeddings(client);
 }
 
 await client.end();
