@@ -37,6 +37,16 @@ async function ollamaFail(where: string, cause: unknown): Promise<void> {
   }
 }
 
+/** Deja terminar una escritura después de responder. */
+function inBackground(write: PromiseLike<unknown>): void {
+  try {
+    // @ts-ignore EdgeRuntime solo existe en el entorno de Supabase
+    EdgeRuntime.waitUntil(write);
+  } catch {
+    // fuera de Supabase la promesa sigue sola
+  }
+}
+
 // Mismo criterio para el secreto ausente o vacio: antes `if (!OLLAMA_API_KEY) return null`
 // no dejaba rastro, y los clasificadores se apagaban en silencio.
 function ollamaNoKey(where: string): void {
@@ -112,25 +122,107 @@ async function rerank(query: string, documents: string[]): Promise<{ index: numb
   return data;
 }
 
-// Router de recuerdos (hallazgo 2026-08-31, ver PLAN-recuerdos.md): si la pregunta
-// nombra literalmente un recuerdo por su nombre o alias (ej. "estado del
-// proyecto COIL"), trae TODOS sus registros vigentes en vez de confiar en que
-// RRF/rerank adivinen la relación: no la adivinan cuando ningún registro
-// individual repite el nombre del proyecto/recuerdo, solo habla de su
-// contenido. Mismo criterio y misma función SQL (memory_match_records) que
-// scripts/db/search.mjs.
-const MAX_NODE_MATCH_FACTS = 15;
-// Pool más grande que lo mostrado (2026-09-14, portado desde D:\UAObrain,
-// hallazgo real ahí): antes se traían los MAX_NODE_MATCH_FACTS más
-// recientes sin ranking (order by fecha desc, adentro de
-// memory_match_records) -- un recuerdo "paraguas" que agrupa temas sin
-// relación entre sí podía llenar el cupo con ruido reciente en vez de lo
-// realmente relevante a la pregunta. Mismo patrón que
-// records_search/search_pages: pool amplio, reordenado por relevancia real,
-// cortado al final. El total mostrado sigue siendo el real (la función SQL
-// lo calcula antes de aplicar su propio limit, independiente del tamaño
-// del pool que se le pida).
+// Router de recuerdos (hallazgo 2026-08-31): si la pregunta nombra literalmente un
+// recuerdo por su nombre o alias (ej. "estado del proyecto X"), sus registros
+// vigentes (los NODE_MATCH_POOL más recientes) entran a competir con los de la
+// búsqueda general, en vez de confiar en que RRF/rerank adivinen la relación: no la
+// adivinan cuando ningún registro individual repite el nombre del proyecto, solo
+// habla de su contenido. Mismo criterio y misma función SQL (memory_match_records)
+// que scripts/db/search.mjs.
 const NODE_MATCH_POOL = 50;
+// Orden y tamaño del resultado (2026-12-25): los mismos valores que
+// scripts/db/search.mjs, que explica de dónde sale cada uno.
+const GENERAL_POOL = 30;
+const MAX_RECORDS = 15;
+const MIN_RELATIVE_SCORE = 0.6;
+const STALE_CHECK_TOP = 5;
+const LATEST_PER_MEMORY = 3;
+const MAX_LATEST = 6;
+
+// Qué mostrar de cada página (2026-12-25): copia de scripts/db/lib/page-fragments.mjs,
+// que explica el porqué; esta función no importa nada de scripts/. Si cambias algo
+// aquí, cámbialo también allá.
+const CHUNK_CHARS = 1500;
+const MAX_PAGES = 3;
+const MAX_RERANK_CHARS = 200_000;
+const PAGE_CHARS = 6000;
+
+type PageChunk = { index: number; heading: string; text: string };
+
+function splitPage(content: string): PageChunk[] {
+  const chunks: PageChunk[] = [];
+  let heading = '';
+  for (const section of content.replace(/\r\n/g, '\n').split(/\n(?=#{1,4} )/)) {
+    heading = section.match(/^#{1,4} .*/)?.[0] ?? heading;
+    let text = '';
+    const flush = () => {
+      if (text.trim()) chunks.push({ index: chunks.length, heading, text });
+      text = '';
+    };
+    // Una lista o tabla larga no tiene líneas en blanco: se parte por líneas.
+    const pieces = section.split(/\n{2,}/).flatMap((p) =>
+      p.length > CHUNK_CHARS ? p.split('\n').map((l, i) => [i === 0 ? '\n\n' : '\n', l]) : [['\n\n', p]]);
+    for (const [separator, piece] of pieces) {
+      if (text && text.length + piece.length > CHUNK_CHARS) flush();
+      text += (text ? separator : '') + piece;
+    }
+    flush();
+  }
+  return chunks;
+}
+
+const withHeading = (c: PageChunk) => (!c.heading || c.text.startsWith(c.heading) ? c.text : `${c.heading}\n${c.text}`);
+
+async function rankPages(query: string, candidates: any[]): Promise<any[]> {
+  let chars = 0;
+  const chunks = candidates.flatMap((page) => {
+    const own = splitPage(page.content).map((c) => ({ ...c, page }));
+    const size = own.reduce((total, c) => total + c.text.length, 0);
+    if (chars > 0 && chars + size > MAX_RERANK_CHARS) return own.slice(0, 1);
+    chars += size;
+    return own;
+  });
+  if (chunks.length === 0) return [];
+
+  const ranked = await rerank(query, chunks.map((c) => `${c.page.title}\n${withHeading(c)}`));
+  const byPage = new Map<any, any[]>();
+  for (const r of ranked) {
+    const { page, ...chunk } = chunks[r.index];
+    if (!byPage.has(page)) byPage.set(page, []);
+    byPage.get(page)!.push({ ...chunk, score: r.relevance_score });
+  }
+  const pages = [...byPage].map(([page, own]) => ({ ...page, score: own[0].score, chunks: own }));
+  return pages.filter((p) => p.score >= pages[0].score * MIN_RELATIVE_SCORE).slice(0, MAX_PAGES);
+}
+
+const MIN_PAGE_SCORE = 0.45;
+const MIN_VS_BEST_RECORD = 0.8;
+
+function relevantPages(pages: any[], bestRecordScore: number): { shown: any[]; related?: any } {
+  const plausible = pages.filter((p) => p.score >= MIN_PAGE_SCORE);
+  const shown = plausible.filter((p) => p.score >= bestRecordScore * MIN_VS_BEST_RECORD);
+  return { shown, related: shown.length === 0 ? plausible[0] : undefined };
+}
+
+function pageExcerpt(page: any, maxChars: number): { text: string; partial: boolean } {
+  if (page.content.length <= maxChars) return { text: page.content, partial: false };
+  const picked: any[] = [];
+  let used = 0;
+  for (const c of page.chunks) {
+    if (picked.length > 0 && (used + c.text.length > maxChars || c.score < page.score * MIN_RELATIVE_SCORE)) continue;
+    picked.push(c);
+    used += c.text.length;
+  }
+  picked.sort((a, b) => a.index - b.index);
+  const text = picked
+    .map((c, i) => {
+      if (i === 0) return withHeading(c);
+      if (c.index === picked[i - 1].index + 1) return c.text;
+      return `[...]\n\n${withHeading(c)}`;
+    })
+    .join('\n\n');
+  return { text, partial: true };
+}
 
 function normalizeText(s: string): string {
   return s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -765,9 +857,13 @@ const mcp = new McpServer({
 
 mcp.tool('search', {
   description:
-    'Busca en el segundo cerebro por una pregunta en lenguaje natural, tanto en registros atómicos (hechos con fecha) como en páginas narrativas (proyectos, guías), con su contenido completo y su fuente. Si la pregunta nombra dos o más recuerdos (proyectos, personas, temas) a la vez -- ej. "cómo se relaciona X con Y" -- también busca y devuelve el camino que los conecta en el grafo de recuerdos, no hace falta ninguna otra tool para eso.',
-  inputSchema: z.object({ query: z.string().describe('La pregunta o tema a buscar') }),
-  handler: async ({ query }: { query: string }) => {
+    'Busca en el segundo cerebro por una pregunta en lenguaje natural, tanto en registros atómicos (hechos con fecha) como en páginas narrativas (proyectos, guías), con su fuente. Las páginas salen solo cuando responden la pregunta. De una página larga devuelve los fragmentos que responden la pregunta; si no bastan, full_pages: true trae entera la más pertinente. Si la pregunta nombra dos o más recuerdos (proyectos, personas, temas) a la vez -- ej. "cómo se relaciona X con Y" -- también busca y devuelve el camino que los conecta en el grafo de recuerdos, no hace falta ninguna otra tool para eso.',
+  inputSchema: z.object({
+    query: z.string().describe('La pregunta o tema a buscar'),
+    full_pages: z.boolean().optional().describe('Trae entera la página más pertinente en vez de sus fragmentos. Solo si los fragmentos no alcanzan: puede sumar decenas de miles de caracteres'),
+  }),
+  handler: async ({ query, full_pages }: { query: string; full_pages?: boolean }) => {
+    const startedAt = Date.now();
     const queryEmbedding = await embed(query, 'query');
     const queryNorm = normalizeText(query);
 
@@ -779,6 +875,7 @@ mcp.tool('search', {
       const live = resolveLiveMemory(n.name, byName);
       if (live) matchedLiveNodes.add(live);
     }
+    const namedMemories = [...matchedLiveNodes]; // los que la pregunta nombra, sin los que solo se parecen
 
     // Matching por identidad semántica (2026-09-18, portado desde
     // D:\MyBrain): complementa el alias exacto de arriba, no lo reemplaza.
@@ -809,17 +906,14 @@ mcp.tool('search', {
     const wantsPaths = matchedLiveNodes.size >= 2 && matchedLiveNodes.size <= 4;
 
     const [{ data: factCandidates }, { data: nodeMatchRows }, { data: linkRows }, { data: pageCandidates }] = await Promise.all([
-      supabase.rpc('records_search', { query_embedding: queryEmbedding, query_text: query, match_count: 10 }),
+      supabase.rpc('records_search', { query_embedding: queryEmbedding, query_text: query, match_count: GENERAL_POOL }),
       matchedLiveNodes.size > 0
         ? supabase.rpc('memory_match_records', { memory_names: [...matchedLiveNodes], match_count: NODE_MATCH_POOL })
         : Promise.resolve({ data: [] as any[] }),
       wantsPaths
         ? supabase.from('memory_links').select('from_memory, to_memory, relation')
         : Promise.resolve({ data: [] as any[] }),
-      // 2026-09-18, portado desde D:\MyBrain: 'search' nunca había buscado
-      // en 'pages' (proyectos/guías narrativas del vault), solo en
-      // 'records' (hechos atómicos). Sin esto, una pregunta cuya respuesta
-      // vive en la prosa de una página solo tenía hechos sueltos como base.
+      // Las páginas también cuentan: hay respuestas que solo viven en su prosa.
       supabase.rpc('search_pages', { query_embedding: queryEmbedding, query_text: query, match_count: 10, exclude_slug: DASHBOARD_LOG_SLUG }),
     ]);
 
@@ -839,107 +933,147 @@ mcp.tool('search', {
       }
     }
 
-    async function rerankTop(candidates: any[], toDoc: (c: any) => string, topN: number) {
-      if (!candidates || candidates.length === 0) return [];
-      const ranked = await rerank(query, candidates.map(toDoc));
-      return ranked.slice(0, topN).map((r) => ({ ...candidates[r.index], score: r.relevance_score }));
-    }
+    // Una sola lista ordenada por puntaje (2026-12-25, mismo diseño y mismas
+    // mediciones que scripts/db/search.mjs): antes los 15 registros del recuerdo
+    // detectado iban siempre primero y los de la búsqueda general después, así que
+    // la respuesta quedaba en el puesto 16 cuando el recuerdo detectado era otro.
+    const nodeMatches: any[] = nodeMatchRows ?? [];
+    const nodeMatchTotal = nodeMatches.length > 0 ? Number(nodeMatches[0].total_count) : 0;
+    const rawPool: any[] = [...new Map([...nodeMatches, ...(factCandidates ?? [])].map((r: any) => [Number(r.id), r])).values()];
+    const [ranked, rankedPages] = await Promise.all([
+      // Incluye el/los recuerdo(s) en el texto que ve el reranker: sin esto, un
+      // registro que nunca menciona el nombre del proyecto queda mal puntuado
+      // frente a una pregunta que sí lo nombra (2026-08-31).
+      rerank(query, rawPool.map((f) => (f.memories ? `[${f.memories}] ${f.claim}` : f.claim))),
+      rankPages(query, pageCandidates ?? []),
+    ]);
+    const kept = ranked
+      .slice(0, MAX_RECORDS)
+      .filter((r) => r.relevance_score >= ranked[0].relevance_score * MIN_RELATIVE_SCORE)
+      .map((r) => ({ ...rawPool[r.index], score: r.relevance_score }));
+    const bestRecordScore = ranked[0]?.relevance_score ?? 0;
+    const relevant = relevantPages(rankedPages, bestRecordScore);
+    // Quien pide full_pages quiere la página aunque no llegue al mínimo.
+    const pages = full_pages && relevant.shown.length === 0 ? rankedPages.slice(0, 1) : relevant.shown;
 
-    // Incluye el/los recuerdo(s) en el texto que ve el reranker: sin esto, un
-    // registro cuyo contenido nunca menciona el nombre del proyecto/recuerdo queda
-    // mal puntuado frente a una pregunta que sí lo nombra (mismo hallazgo
-    // 2026-08-31 que motivó el router de arriba).
-    const rerankedFacts = await rerankTop(factCandidates ?? [], (f) => (f.memories ? `[${f.memories}] ${f.claim}` : f.claim), 5);
-    // Contenido COMPLETO, sin recortar (2026-09-18, portado desde
-    // D:\MyBrain): esto va directo al LLM que llamó a la tool, no a una
-    // vista previa humana en terminal, recortar a unos pocos cientos de
-    // caracteres le esconde la respuesta si vive más adelante en la
-    // página. Corpus personal, tamaño acotado en la práctica.
-    const rerankedPages = await rerankTop(pageCandidates ?? [], (p) => `${p.title}\n${p.content}`.slice(0, 4000), 3);
-
-    const rawNodeMatches = nodeMatchRows ?? [];
-    const nodeMatchTotal = rawNodeMatches.length > 0 ? Number(rawNodeMatches[0].total_count) : 0;
-    // Solo el claim, sin prefijo [memories]: el recuerdo ya está garantizado
-    // por el router, el prefijo solo sesga hacia registros cuyo tag
-    // comparte vocabulario con la pregunta, no cuyo contenido responde.
-    const nodeMatchFacts = await rerankTop(rawNodeMatches, (f: any) => f.claim, MAX_NODE_MATCH_FACTS);
-    const nodeMatchTruncated = nodeMatchTotal > nodeMatchFacts.length;
-    const nodeMatchIds = new Set(nodeMatchFacts.map((f: any) => f.id));
-    // Los registros del router de recuerdos van primero (garantizados completos
-    // para el/los recuerdo(s) nombrados), seguidos de los de la búsqueda
-    // híbrida general que no se repitan.
-    const records = [
-      ...nodeMatchFacts.map((f: any) => ({ ...f, score: null as number | null })),
-      ...rerankedFacts.filter((f: any) => !nodeMatchIds.has(f.id)),
-    ];
-
-    // Verificación de vigencia (2026-09-23, portado desde D:\MyBrain, ver
-    // segundo-cerebro #1149/#1151/#1152, caso real #699 vs #882): un resultado
-    // con buen score de similitud puede venir de un registro que YA fue
-    // superado por otro más reciente del mismo recuerdo que el ranking por
-    // similitud no trajo (vocabulario distinto, mismo hecho). Chequeo
-    // determinístico y barato, sin LLM: por cada recuerdo tocado por lo
-    // mostrado, ¿hay registros vigentes MÁS recientes de ese mismo recuerdo?
-    // records_newer_in_memory (schema.sql) es la misma función SQL que usa
-    // scripts/db/search.mjs -- una sola fuente de verdad para CLI y MCP.
-    const shownIds = new Set(records.map((r: any) => Number(r.id)));
-    const shownMemoryMaxDate = new Map<string, string>();
-    for (const r of records) {
-      if (!r.memories) continue;
-      for (const m of String(r.memories).split(',').map((s: string) => s.trim()).filter(Boolean)) {
-        const prev = shownMemoryMaxDate.get(m);
-        if (!prev || r.date > prev) shownMemoryMaxDate.set(m, r.date);
+    // Un complemento y su registro base se muestran juntos, en ambas direcciones
+    // (2026-10-10): el corte puede dejar fuera uno de los dos. El que falte va junto
+    // al otro y con su mismo puntaje.
+    const shownIds = new Set(kept.map((r) => Number(r.id)));
+    const records: any[] = [];
+    for (const r of kept) {
+      records.push(r);
+      for (const c of rawPool) {
+        const linked = (c.complements != null && Number(c.complements) === Number(r.id))
+          || (r.complements != null && Number(r.complements) === Number(c.id));
+        if (!linked || shownIds.has(Number(c.id))) continue;
+        records.push({ ...c, score: r.score });
+        shownIds.add(Number(c.id));
       }
     }
-    const staleEntries = [...shownMemoryMaxDate.entries()];
-    const staleResults = await Promise.all(
-      staleEntries.map(([memName, thresholdDate]) =>
-        supabase.rpc('records_newer_in_memory', { p_memory_name: memName, p_threshold_date: thresholdDate }),
-      ),
-    );
-    const staleWarnings: any[] = [];
-    staleEntries.forEach(([memName], i) => {
-      for (const row of staleResults[i].data ?? []) {
-        if (!shownIds.has(Number(row.id))) staleWarnings.push({ ...row, memory_name: memName });
-      }
-    });
 
-    let text = '';
-    if (rerankedPages.length > 0) {
-      text += '--- páginas ---\n';
-      for (const p of rerankedPages) {
-        text += `\n[${p.score.toFixed(4)}] ${p.slug} (${p.type}) -- ${p.title}\n  fuente: ${p.source_path}\n\n${p.content}\n`;
+    // Verificación de vigencia (2026-09-23): un resultado con buen puntaje puede estar superado por otro
+    // posterior del mismo recuerdo que la búsqueda no trajo. Dos partes acotadas
+    // (2026-12-25, mismo criterio que scripts/db/search.mjs): los posteriores más
+    // parecidos a los primeros resultados, y lo último de los recuerdos que nombra la
+    // pregunta (o de los detectados, si no nombra ninguno).
+    const exclude = new Set(shownIds);
+    let staleWarnings: any[] = [];
+    if (records.length > 0) {
+      const { data, error } = await supabase.rpc('records_newer_similar', {
+        p_record_ids: records.slice(0, STALE_CHECK_TOP).map((r) => Number(r.id)),
+        p_exclude_ids: [...exclude],
+      });
+      if (error) console.error(`[search] sin aviso de vigencia: ${error.message}`);
+      staleWarnings = data ?? [];
+      for (const r of staleWarnings) exclude.add(Number(r.id));
+    }
+    const byRecency = [...nodeMatches].sort((a, b) => b.date.localeCompare(a.date) || Number(b.id) - Number(a.id));
+    const focusMemories = namedMemories.length > 0 ? namedMemories : [...matchedLiveNodes];
+    const latest: any[] = [];
+    for (const memory of focusMemories) {
+      const own = byRecency.filter((r) => (r.memories ?? '').split(', ').includes(memory));
+      // Solo entre los más recientes de verdad: si ya se mostraron, no hay nada que avisar.
+      for (const r of own.slice(0, LATEST_PER_MEMORY)) {
+        if (exclude.has(Number(r.id)) || latest.length >= MAX_LATEST) continue;
+        latest.push(r);
+        exclude.add(Number(r.id));
       }
-      text += '\n';
     }
 
-    text += '--- registros vigentes ---\n';
+    let pagesText = '';
+    if (pages.length > 0) {
+      pagesText += '--- páginas ---\n';
+      for (const [i, p] of pages.entries()) {
+        const excerpt = pageExcerpt(p, full_pages && i === 0 ? Infinity : PAGE_CHARS);
+        const note = excerpt.partial
+          ? `  (fragmentos: ${excerpt.text.length} de ${p.content.length} caracteres${full_pages ? '' : '; full_pages: true trae entera la primera página'})\n`
+          : '';
+        pagesText += `\n[${p.score.toFixed(4)}] ${p.slug} (${p.type}) -- ${p.title}\n  fuente: ${p.source_path}\n${note}\n${excerpt.text}\n`;
+      }
+      pagesText += '\n';
+    } else if (relevant.related) {
+      pagesText = `(página relacionada, no mostrada por su puntaje: ${relevant.related.slug} [${relevant.related.score.toFixed(4)}]; full_pages: true la trae)\n`;
+    }
+
+    let recordsText = '--- registros vigentes ---\n';
     if (matchedLiveNodes.size > 0) {
-      const suffix = nodeMatchTruncated
-        ? ` (mostrando ${MAX_NODE_MATCH_FACTS} de ${nodeMatchTotal}, pide "estado del recuerdo X" para el resto)`
-        : '';
-      text += `(recuerdo(s) detectado(s) en la pregunta: ${[...matchedLiveNodes].join(', ')}${suffix})\n`;
+      recordsText += `(recuerdo(s) detectado(s) en la pregunta: ${[...matchedLiveNodes].join(', ')}; ${nodeMatchTotal} registros vigentes en total, abajo los más pertinentes)\n`;
     }
 
     if (wantsPaths) {
-      text += pathLines.length > 0
+      recordsText += pathLines.length > 0
         ? `\n--- conexión encontrada entre los recuerdos detectados ---\n${pathLines.map((p) => `${p}\n`).join('')}`
         : `\n(sin conexión directa registrada entre ${[...matchedLiveNodes].join(' y ')} dentro de ${MAX_HOPS} saltos)\n`;
     }
 
-    if (records.length === 0) text += 'Sin resultados.\n';
+    if (records.length === 0) recordsText += 'Sin resultados.\n';
     else
       for (const f of records) {
-        const scoreLabel = f.score == null ? '[recuerdo]' : `[${f.score.toFixed(4)}]`;
-        text += `\n${scoreLabel} #${f.id} [${f.date}] ${f.claim}\n  fuente: ${f.source} · tipo: ${f.kind}${f.memories ? ` · recuerdos: ${f.memories}` : ''}\n`;
+        const complementsLabel = f.complements != null ? ` [complementa a #${f.complements}]` : '';
+        recordsText += `\n[${f.score.toFixed(4)}] #${f.id} [${f.date}] ${f.claim}${complementsLabel}\n  fuente: ${f.source} · tipo: ${f.kind}${f.memories ? ` · recuerdos: ${f.memories}` : ''}\n`;
       }
 
     if (staleWarnings.length > 0) {
-      text += '\n--- ⚠ posible desactualización: hay registros vigentes MÁS RECIENTES de estos recuerdos, no mostrados arriba ---\n';
+      recordsText += '\n--- ⚠ posible desactualización: registros posteriores del mismo recuerdo, parecidos a los primeros de arriba ---\n';
       for (const r of staleWarnings) {
-        text += `\n#${r.id} [${r.date}] (${r.memory_name}) ${r.claim}\n  fuente: ${r.source} · tipo: ${r.kind}\n`;
+        recordsText += `\n#${r.id} [${r.date}] (posterior a #${r.similar_to}) ${r.claim}\n  fuente: ${r.source} · tipo: ${r.kind}${r.memories ? ` · recuerdos: ${r.memories}` : ''}\n`;
       }
     }
+    if (latest.length > 0) {
+      recordsText += '\n--- lo más reciente de los recuerdos detectados, no mostrado arriba ---\n';
+      for (const r of latest) {
+        recordsText += `\n#${r.id} [${r.date}] ${r.claim}\n  fuente: ${r.source} · tipo: ${r.kind}${r.memories ? ` · recuerdos: ${r.memories}` : ''}\n`;
+      }
+    }
+
+    // Primero lo que mejor responde.
+    const text = pages.length > 0 && pages[0].score > bestRecordScore ? pagesText + recordsText : `${recordsText}\n${pagesText}`;
+
+    // Historial de búsquedas (tabla search_log): qué se preguntó y qué salió, nunca el
+    // texto devuelto. log_search (schema.sql) no guarda nada mientras el historial esté
+    // apagado, que es como viene de fábrica.
+    inBackground(
+      supabase
+        .rpc('log_search', {
+          p: {
+            origin: 'MCP',
+            channel: 'mcp',
+            query,
+            memories: [...matchedLiveNodes],
+            record_ids: records.map((r: any) => Number(r.id)),
+            record_scores: records.map((r: any) => r.score),
+            page_slugs: pages.map((p) => p.slug),
+            page_scores: pages.map((p) => p.score),
+            stale_count: staleWarnings.length + latest.length,
+            output_chars: text.length,
+            duration_ms: Date.now() - startedAt,
+          },
+        })
+        .then(({ error }) => {
+          if (error) console.error(`[search-log] no se pudo anotar: ${error.message}`);
+        }, () => {}),
+    );
 
     return { content: [{ type: 'text', text }] };
   },

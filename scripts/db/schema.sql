@@ -750,6 +750,65 @@ language sql stable as $$
   order by r.date desc;
 $$;
 
+-- 2026-12-25: reemplaza a la función de arriba en el aviso de posible
+-- desactualización. Aquella devolvía TODO lo posterior a la fecha más reciente
+-- mostrada de cada recuerdo, sin límite: en recuerdos con cientos de registros
+-- la mayor parte del texto de una búsqueda era ese aviso. Esta busca lo que el
+-- aviso quería encontrar: para cada registro mostrado, los vigentes del mismo
+-- recuerdo escritos DESPUÉS de él y más parecidos a él (no a la pregunta).
+-- No lo encuentra todo: para el estado de un trámite sigue haciendo falta
+-- timeline.mjs. La anterior se conserva porque la siguen usando las
+-- instalaciones y los conectores que aún no se actualizan.
+create or replace function records_newer_similar(
+  p_record_ids bigint[],
+  p_exclude_ids bigint[],
+  p_per_record int default 3,
+  p_max int default 5,
+  p_min_similarity float default 0.6
+)
+returns table (
+  id bigint,
+  claim text,
+  date date,
+  source text,
+  kind text,
+  memories text,
+  similar_to bigint,
+  similarity float
+)
+language sql stable as $$
+  with best as (
+    select distinct on (n.id) n.id, o.id as similar_to, n.similarity
+    from records o
+    cross join lateral (
+      select r.id, 1 - (r.embedding <=> o.embedding) as similarity
+      from records r
+      where r.valid_until is null
+        and r.embedding is not null
+        and (r.date, r.id) > (o.date, o.id)
+        and exists (
+          select 1 from record_memories a
+          join record_memories b on b.memory_name = a.memory_name
+          where a.record_id = o.id and b.record_id = r.id
+        )
+      order by r.embedding <=> o.embedding
+      limit p_per_record
+    ) n
+    where o.id = any(p_record_ids)
+      and o.embedding is not null
+      and n.similarity >= p_min_similarity
+      and not (n.id = any(p_exclude_ids))
+    order by n.id, n.similarity desc
+  )
+  select r.id, r.claim, r.date, r.source, r.kind,
+    (select string_agg(rm.memory_name, ', ' order by rm.memory_name) from record_memories rm where rm.record_id = r.id),
+    b.similar_to, b.similarity
+  from best b
+  join records r on r.id = b.id
+  order by b.similarity desc
+  limit p_max;
+$$;
+
 -- Router de recuerdos por identidad semántica (2026-09-18, portado desde
 -- D:\MyBrain): el router de search (nodeIsMatched, solo alias exacto) falla
 -- cuando la pregunta parafrasea en vez de usar el alias literal (ej.
@@ -828,3 +887,47 @@ insert into settings (key, value, updated_by) values
   ('task_models', '{"classifiers": "gpt-oss:20b-cloud", "extraction": "gpt-oss:120b-cloud", "synthesis": "gpt-oss:20b-cloud", "deepSweep": "gemma4:31b-cloud", "mentionSecondOpinion": "gemini::gemini-flash-latest"}'::jsonb, 'semilla schema.sql'),
   ('available_models', '{"ollama": ["gpt-oss:20b-cloud", "gpt-oss:120b-cloud", "gemma4:31b-cloud", "nemotron-3-nano:30b-cloud", "nemotron-3-super:cloud", "nemotron-3-ultra:cloud"], "openrouter": ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "nvidia/nemotron-3-super-120b-a12b:free", "nvidia/nemotron-3-ultra-550b-a55b:free"], "gemini": ["gemini-2.5-flash", "gemini-flash-latest", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash"]}'::jsonb, 'semilla schema.sql')
 on conflict (key) do nothing;
+
+-- Historial de búsquedas (2026-12-25): sin él no se puede saber si la búsqueda
+-- acierta, ni si un cambio la mejora o la empeora. Viene APAGADO, porque guarda
+-- lo que la persona pregunta: se enciende con search-log.mjs --on o en el
+-- dashboard, y vale para la terminal, el dashboard y el conector MCP (es la
+-- clave search_log de settings; sin esa fila, apagado). Una fila por pregunta
+-- hecha a search.mjs (terminal y dashboard) o al conector MCP. Guarda qué
+-- se mostró (ids y puntajes, en el orden mostrado), nunca el texto devuelto.
+-- answer_ref es la respuesta correcta según quien preguntó, haya salido o no:
+-- con ella search-log.mjs --eval repite la pregunta y ve en qué puesto sale.
+create table if not exists search_log (
+  id bigint generated always as identity primary key,
+  searched_at timestamptz not null default now(),
+  origin text not null,
+  channel text not null check (channel in ('terminal', 'dashboard', 'mcp')),
+  query text not null,
+  memories text[] not null default '{}', -- recuerdos detectados en la pregunta
+  record_ids bigint[] not null default '{}',
+  record_scores real[] not null default '{}',
+  page_slugs text[] not null default '{}',
+  page_scores real[] not null default '{}',
+  stale_count integer not null default 0, -- registros del aviso "posible desactualización"
+  output_chars integer not null,
+  duration_ms integer not null,
+  verdict text check (verdict in ('ok', 'no')), -- null = nadie la ha calificado
+  verdict_at timestamptz,
+  answer_ref text check (answer_ref ~ '^(#[0-9]+|[^#[:space:]]+/[^[:space:]]+)$'), -- '#123' o 'projects/pagina'
+  note text
+);
+alter table search_log enable row level security;
+create index if not exists search_log_searched_at_idx on search_log (searched_at desc);
+
+-- Única puerta de entrada a search_log, la llaman search.mjs y el conector MCP:
+-- así el interruptor se lee en un solo sitio. Devuelve el id de la búsqueda, o
+-- null si el historial está apagado.
+create or replace function log_search(p jsonb)
+returns bigint
+language sql as $$
+  insert into search_log (origin, channel, query, memories, record_ids, record_scores, page_slugs, page_scores, stale_count, output_chars, duration_ms)
+  select r.origin, r.channel, r.query, r.memories, r.record_ids, r.record_scores, r.page_slugs, r.page_scores, r.stale_count, r.output_chars, r.duration_ms
+  from jsonb_populate_record(null::search_log, p) r
+  where (select value from settings where key = 'search_log') = 'true'::jsonb
+  returning id;
+$$;

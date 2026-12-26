@@ -880,6 +880,8 @@ Instalación completa. Desde ahora:
 - node scripts/db/remember.mjs, guarda un registro
 - node scripts/db/search.mjs "pregunta", busca
 - http://localhost:4287, dashboard (búsqueda, grafo, mantenimiento)
+- Historial de búsquedas: viene apagado. Se enciende en el dashboard
+  (Buscar -> Historial de búsquedas) o con node scripts/db/search-log.mjs --on
 - node scripts/db/doctor.mjs, chequeo de salud, cuando quieras
 - Dashboard -> Acerca de: versión instalada, buscar actualizaciones, enviar comentarios
 Ver skills/segundo-cerebro-capture/SKILL.md para el detalle de cómo y
@@ -887,6 +889,20 @@ cuándo capturar registros. Si alguna vez trabajas en OTRO repo/sesión sin
 acceso a esta base, usa skills/extract-code-records/SKILL.md ("/extract-code-records")
 para extraer los registros de esa sesión como JSON y traerlos aquí después.
 ```
+
+Sobre la búsqueda, para tu uso diario:
+
+- Las páginas salen solo cuando responden la pregunta, y en fragmentos. Si los
+  fragmentos no alcanzan, pide el texto completo con `--full` (en el conector,
+  `full_pages: true`).
+- El historial guarda cada pregunta y los identificadores de lo que salió, nunca
+  el texto devuelto. **No lo enciendas por tu cuenta**: es decisión del usuario.
+  Un solo interruptor vale para los scripts, el dashboard y el conector.
+- Con el historial encendido, `search.mjs` imprime el número de cada búsqueda.
+  Si no trajo algo que sí existía, anótalo:
+  `node scripts/db/search-log.mjs --verdict <número> no --answer "#id"`.
+  Con esas anotaciones, `--eval` repite las preguntas y dice en qué puesto sale
+  hoy cada respuesta. Córrelo antes y después de tocar la búsqueda.
 
 De aquí en adelante, tu comportamiento diario lo define la sección "Cómo
 trabajar con el usuario" de este mismo archivo (recién reescrita en la

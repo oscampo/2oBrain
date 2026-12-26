@@ -891,6 +891,11 @@ async function call(method, url, body) {
   try {
     return await res.json();
   } catch {
+    // La página se lee del disco en cada carga, las rutas no: tras actualizar
+    // el código, el servidor que ya estaba encendido no conoce las rutas nuevas.
+    if (res.status === 404) {
+      return { ok: false, error: 'El servidor del dashboard arrancó antes de la última actualización y todavía no tiene esta función. Pulsa "Reiniciar servidor".' };
+    }
     // respuesta no-JSON (ej. 404 plano de una ruta que no existe): no dejar
     // que esto se propague sin capturar, un llamador esperando el objeto
     // {ok, ...} de vuelta se quedaría colgado si esto lanza.
@@ -975,7 +980,9 @@ function section(id, title, hint, bodyHtml) {
      <div class="checkline" style="margin-top:10px"><input type="checkbox" id="search-raw"><label for="search-raw">Ver datos crudos</label></div>
      <button class="run" id="search-run">Buscar</button>
      <div id="search-answer"></div>
-     <div id="search-raw-box" style="display:none; margin-top:16px"></div>`);
+     <div id="search-verdict"></div>
+     <div id="search-raw-box" style="display:none; margin-top:16px"></div>
+     <details id="search-log" style="margin-top:20px"><summary>Historial de búsquedas</summary><div id="search-log-box"></div></details>`);
 
   const answerEl = sec.querySelector('#search-answer');
   const rawBox = sec.querySelector('#search-raw-box');
@@ -1010,6 +1017,71 @@ function section(id, title, hint, bodyHtml) {
   // el dashboard (tenía que ir a Supabase directo), pese a que get-records.mjs
   // y /api/records ya existían para exactamente esto, solo faltaba el atajo
   // en la UI de Buscar.
+  // Calificar una búsqueda del historial. "Dónde estaba" es opcional, pero es lo que
+  // permite repetirla después (search-log.mjs --eval) y ver si la búsqueda mejoró.
+  function verdictControls(id, onSaved) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px';
+    row.innerHTML = `<span class="hint" style="margin:0">¿Sirvió?</span>
+      <button class="run" data-v="ok" style="margin:0">Sí</button>
+      <button class="run" data-v="no" style="margin:0">No</button>
+      <input type="text" style="flex:1; min-width:220px; margin:0" aria-label="Dónde estaba la respuesta" placeholder="Dónde estaba la respuesta, ej. #123 (opcional)">
+      <span class="hint" data-msg style="margin:0"></span>`;
+    for (const button of row.querySelectorAll('button')) {
+      button.addEventListener('click', async () => {
+        const answer = row.querySelector('input').value.trim();
+        const r = await call('POST', '/api/search-log/verdict', { id, verdict: button.dataset.v, answer });
+        if (r.ok) onSaved(r.stdout.trim());
+        else row.querySelector('[data-msg]').textContent = r.stderr || r.error;
+      });
+    }
+    return row;
+  }
+
+  const verdictEl = sec.querySelector('#search-verdict');
+  const logEl = sec.querySelector('#search-log');
+  const logBox = sec.querySelector('#search-log-box');
+  const CHANNEL_LABELS = { terminal: 'terminal', dashboard: 'dashboard', mcp: 'conector MCP' };
+
+  async function loadLog() {
+    const r = await call('GET', '/api/search-log');
+    if (!r.ok) {
+      logBox.innerHTML = `<p class="hint">${escapeHtml(r.stderr || r.error || 'search-log.mjs falló')}</p>`;
+      return;
+    }
+    const { enabled, days, summary: s, searches } = JSON.parse(r.stdout);
+    logBox.innerHTML = `<p class="hint">${enabled
+      ? 'Encendido: se guarda cada pregunta y qué resultados salieron, en tu propia base de datos.'
+      : 'Apagado: no se guarda lo que preguntas. Si lo enciendes, cada pregunta queda en tu propia base de datos y puedes calificar si la búsqueda acertó.'}</p>
+      <button class="run" id="search-log-toggle" style="margin:0 0 10px">${enabled ? 'Apagar' : 'Encender'}</button>
+      <p class="hint">Últimos ${days} días: ${s.total} búsquedas. Calificadas: ${s.ok + s.no} (sirvieron ${s.ok}, no sirvieron ${s.no}).</p>`;
+    logBox.querySelector('#search-log-toggle').addEventListener('click', async () => {
+      const t = await call('POST', '/api/search-log/enabled', { enabled: !enabled });
+      if (t.ok) loadLog();
+      else logBox.querySelector('.hint').textContent = t.stderr || t.error || 'no se pudo cambiar';
+    });
+    for (const x of searches) {
+      const item = document.createElement('div');
+      item.style.cssText = 'padding:10px 0; border-top:1px solid var(--border)';
+      const when = new Date(x.searched_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' });
+      const results = [...x.record_ids.slice(0, 5).map((id) => `#${id}`), ...x.page_slugs.slice(0, 2)].join(', ') || 'nada';
+      const verdict = { ok: 'Sirvió', no: 'No sirvió' }[x.verdict];
+      item.innerHTML = `<div>${escapeHtml(x.query)}</div>
+        <div class="hint" style="margin:2px 0 0">${when}, ${CHANNEL_LABELS[x.channel]}. Salió: ${escapeHtml(results)}</div>`;
+      if (verdict) {
+        const p = document.createElement('div');
+        p.className = 'hint';
+        p.style.margin = '2px 0 0';
+        p.textContent = `${verdict}${x.answer_ref ? `, la respuesta es ${x.answer_ref}` : ''}`;
+        item.appendChild(p);
+      } else {
+        item.appendChild(verdictControls(x.id, loadLog));
+      }
+      logBox.appendChild(item);
+    }
+  }
+  logEl.addEventListener('toggle', () => { if (logEl.open) loadLog(); });
+
   const FACT_ID_PATTERN = /^#?\d+(\s*,\s*#?\d+)*$/;
 
   sec.querySelector('#search-q').addEventListener('keydown', (e) => {
@@ -1020,6 +1092,7 @@ function section(id, title, hint, bodyHtml) {
     const q = sec.querySelector('#search-q').value.trim();
     if (!q) return;
     answerEl.innerHTML = '<p class="hint">Buscando…</p>';
+    verdictEl.innerHTML = '';
     rawBox.innerHTML = '';
     rawBox.style.display = rawCheckbox.checked ? 'block' : 'none';
 
@@ -1039,6 +1112,14 @@ function section(id, title, hint, bodyHtml) {
     }
     const raw = r.stdout || '';
     renderRaw(raw || '(sin resultados)', false);
+    if (logEl.open) loadLog();
+    const searchId = r.stderr?.match(/\[historial\] búsqueda (\d+)/)?.[1];
+    if (searchId) {
+      verdictEl.appendChild(verdictControls(Number(searchId), (text) => {
+        verdictEl.innerHTML = `<p class="hint">${escapeHtml(text)}</p>`;
+        if (logEl.open) loadLog();
+      }));
+    }
     if (!raw.trim()) {
       renderAnswer('Sin resultados para esa pregunta.', false);
       return;

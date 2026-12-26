@@ -3,6 +3,8 @@
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { embed, toVectorLiteral, rerank } from './lib/embed.mjs';
+import { rankPages, relevantPages, pageExcerpt } from './lib/page-fragments.mjs';
+import { logSearch } from './lib/search-log.mjs';
 
 // Excluye por defecto la página projects/segundo-cerebro-dashboard-log
 // (bitácora de construcción del dashboard, 28-ago-2026): texto meta que cita
@@ -30,7 +32,13 @@ if (unknownFlags.length > 0) {
 
 const includeDashboardLog = rawArgs.includes('--include-dashboard-log');
 const excludeSlug = includeDashboardLog ? null : EXCLUDE_SLUG;
-// --full: imprime el contenido completo de cada página en vez de los primeros 200 caracteres.
+// De cada página se muestran los fragmentos que responden la pregunta, no el
+// comienzo: la respuesta puede estar mucho más abajo (ver
+// lib/page-fragments.mjs). --full da más texto por página y conserva su formato;
+// lo pide dashboard-server.mjs, que pasa esta salida al modelo que redacta la
+// respuesta. En terminal basta un fragmento por página.
+const PAGE_CHARS_FULL = 6000;
+const PAGE_CHARS_TERMINAL = 1500;
 const fullContent = rawArgs.includes('--full');
 
 const query = rawArgs.filter((a) => a !== '--include-dashboard-log' && a !== '--full').join(' ');
@@ -60,6 +68,12 @@ await client.connect();
 
 const vectorLiteral = toVectorLiteral(queryEmbedding);
 
+// Cuántos registros se muestran y desde qué puntaje (2026-12-25). El puntaje del
+// reranker es por documento, así que el corte es relativo al mejor de la misma
+// pregunta: uno absoluto dejaría vacías las preguntas difíciles.
+const MAX_RECORDS = 15;
+const MIN_RELATIVE_SCORE = 0.6;
+
 // Router de recuerdos (hallazgo 2026-08-31, ver PLAN-recuerdos.md): si la pregunta
 // nombra literalmente un recuerdo por su nombre o alias (ej. "estado del
 // proyecto Atlas"), trae TODOS sus registros vigentes en vez de confiar en que
@@ -69,8 +83,6 @@ const vectorLiteral = toVectorLiteral(queryEmbedding);
 // Doe/la universidad socia). Para preguntas que cruzan varios recuerdos o no nombran ninguno,
 // esto no aporta nada y la búsqueda híbrida de abajo sigue siendo el
 // camino principal.
-const MAX_NODE_MATCH_FACTS = 15;
-
 function normalize(s) {
   return s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 }
@@ -112,6 +124,7 @@ for (const n of allNodes) {
   const live = resolveLiveMemory(n.name);
   if (live) matchedLiveNodes.add(live);
 }
+const namedMemories = [...matchedLiveNodes]; // los que la pregunta nombra, sin los que solo se parecen
 
 // Matching por identidad semántica: complementa el alias exacto de arriba, no
 // lo reemplaza. Umbral RELATIVO al mejor resultado, no absoluto: una pregunta que
@@ -134,164 +147,175 @@ if (semanticCandidates.length > 0) {
   }
 }
 
-// Pool más grande que lo mostrado (2026-09-14, portado desde D:\UAObrain,
-// hallazgo real ahí): antes se traían los MAX_NODE_MATCH_FACTS más
-// recientes sin ranking (order by fecha desc, adentro de
-// memory_match_records) -- un recuerdo "paraguas" que agrupa temas sin
-// relación entre sí podía llenar el cupo con ruido reciente en vez de lo
-// realmente relevante a la pregunta. Mismo patrón que
-// records_search/search_pages: pool amplio, reordenado por relevancia real
-// (rerankTop), cortado al final. nodeMatchTotal sigue siendo el total real,
-// la función SQL lo calcula antes de aplicar su propio limit, independiente
-// del tamaño del pool que se le pida.
-const NODE_MATCH_POOL = 50;
-let nodeMatchFacts = [];
-let nodeMatchTotal = 0;
-let nodeMatchRows = [];
-if (matchedLiveNodes.size > 0) {
-  const { rows } = await client.query(`select * from memory_match_records($1, $2)`, [[...matchedLiveNodes], NODE_MATCH_POOL]);
-  nodeMatchRows = rows;
-  nodeMatchTotal = rows.length > 0 ? Number(rows[0].total_count) : 0;
-  // Solo el claim, sin prefijo [memories]: el recuerdo ya está garantizado
-  // por el router, el prefijo solo sesga hacia registros cuyo tag comparte
-  // vocabulario con la pregunta, no cuyo contenido responde (hallazgo en
-  // vivo en D:\UAObrain).
-  nodeMatchFacts = await rerankTop(rows, (f) => f.claim, MAX_NODE_MATCH_FACTS);
-}
-const nodeMatchTruncated = nodeMatchTotal > nodeMatchFacts.length;
-
-// Trae un pool más grande (10) para que el reranker tenga sobre qué
-// trabajar, luego se reordena y se muestran los 5 más relevantes de verdad.
-const { rows: pageCandidates } = await client.query(`select * from search_pages($1, $2, $3, $4)`, [vectorLiteral, query, 10, excludeSlug]);
-const { rows: factCandidates } = await client.query(`select * from records_search($1, $2, $3)`, [vectorLiteral, query, 10]);
-
 async function rerankTop(candidates, toDoc, topN) {
   if (candidates.length === 0) return [];
   const ranked = await rerank(query, candidates.map(toDoc));
   return ranked.slice(0, topN).map((r) => ({ ...candidates[r.index], score: r.relevance_score }));
 }
 
-const pages = await rerankTop(pageCandidates, (p) => `${p.title}\n${p.content}`.slice(0, 4000), 5);
-// Incluye el/los recuerdo(s) en el texto que ve el reranker: sin esto, un
-// registro cuyo contenido nunca menciona el nombre del proyecto/recuerdo (ej.
-// atlas-2026, cuyos registros hablan de "Jane Doe"/"la universidad socia" y
-// nunca dicen "Atlas") queda mal puntuado frente a una pregunta que sí lo
-// nombra, aunque records_search ya lo haya traído al pool correctamente
-// (mismo hallazgo 2026-08-31 que motivó el fix en schema.sql).
-const rerankedFacts = await rerankTop(factCandidates, (f) => (f.memories ? `[${f.memories}] ${f.claim}` : f.claim), 5);
-
-// Los registros del router de recuerdos van primero (garantizados completos para
-// el/los recuerdo(s) nombrados), seguidos de los de la búsqueda híbrida
-// general que no se repitan. "Garantizado" (score null) significaba antes
-// "no se sabe qué tan relevante es, pero entra igual" -- eso se imprimía
-// literal como "[recuerdo]", que el grafo terminaba pintando como 100% de
-// relevancia (2026-09-19, hallazgo real de Oscar en D:\MyBrain: preguntas
-// sin match verdadero, ej. "quién es Cora?"/"cuál es el uso principal que
-// le doy a GitHub?", disparaban el router semántico sobre 2-3 nodos apenas
-// por encima del piso, y sus registros salían todos pintados igual de
-// "seguro" en el grafo pese a ser matches débiles). El fix real: rerankTop
-// (línea arriba) YA calcula un score de relevancia real para cada registro
-// del router, solo se usaba para decidir cuáles 15 mostrar cuando hay más
-// de 15 -- nunca se imprimía. Se deja de nulear acá, así que ahora sale el
-// número real en vez de "[recuerdo]".
-const nodeMatchIds = new Set(nodeMatchFacts.map((f) => f.id));
-const records = [...nodeMatchFacts, ...rerankedFacts.filter((f) => !nodeMatchIds.has(f.id))];
-
-// 2026-09-15 (portado desde D:\MyBrain): records_search/memory_match_records
-// ya garantizan que un complemento entra al POOL siempre que su registro
-// complementado esté en el pool, pero el rerank de arriba (relevancia
-// semántica a la pregunta, no al registro que complementa) puede igual
-// dejarlo fuera del corte final -- un complemento suele ser poco relevante
-// a la pregunta literal por diseño, esa no es la señal que lo justifica. Se
-// reinserta cualquier complemento de lo que sí sobrevivió al corte,
-// buscándolo en el pool crudo (pre-rerank) de ambas rutas, para que la
-// garantía sea real de punta a punta, no solo hasta el SQL.
+// Dos fuentes de candidatos, una sola lista ordenada por puntaje (2026-12-25).
+// Antes eran dos listas pegadas: los 15 del recuerdo detectado iban siempre
+// primero y los 5 de la búsqueda general después, así que la respuesta correcta
+// salía en el puesto 16 cuando el recuerdo detectado era otro.
 //
-// Score heredado del registro que complementa, no null (2026-09-19,
-// segundo hallazgo de Oscar sobre "garantizado" mostrando 100%: los
-// nodeMatchFacts ya se arreglaron arriba, pero estos complementos seguían
-// en null). Un complemento no tiene relevancia textual propia a la
-// pregunta por diseño (ver arriba), pero SÍ hereda honestamente la de lo
-// que complementa -- es la misma información continuada, no un hallazgo
-// independiente. `r` siempre trae un score real a esta altura (todo lo que
-// llega a `records` ya pasó por rerankTop), así que no hace falta null de
-// respaldo.
-const shownIds = new Set(records.map((r) => r.id));
-const rawPool = [...nodeMatchRows, ...factCandidates];
-for (const r of [...records]) {
-  const missingComplements = rawPool.filter(
-    (c) => c.complements != null && Number(c.complements) === Number(r.id) && !shownIds.has(c.id),
-  );
-  for (const c of missingComplements) {
+// NODE_MATCH_POOL (2026-09-14): los más recientes de los recuerdos detectados,
+// un conjunto amplio porque un recuerdo "paraguas" mezcla temas sin relación y
+// los 15 más recientes solos traían ruido. nodeMatchTotal es el total real, lo
+// calcula la función SQL antes de su propio limit.
+// GENERAL_POOL: con 10 la respuesta se quedaba fuera más veces que con 30.
+const NODE_MATCH_POOL = 50;
+const GENERAL_POOL = 30;
+let nodeMatchTotal = 0;
+let nodeMatchRows = [];
+if (matchedLiveNodes.size > 0) {
+  const { rows } = await client.query(`select * from memory_match_records($1, $2)`, [[...matchedLiveNodes], NODE_MATCH_POOL]);
+  nodeMatchRows = rows;
+  nodeMatchTotal = rows.length > 0 ? Number(rows[0].total_count) : 0;
+}
+
+const { rows: pageCandidates } = await client.query(`select * from search_pages($1, $2, $3, $4)`, [vectorLiteral, query, 10, excludeSlug]);
+const { rows: factCandidates } = await client.query(`select * from records_search($1, $2, $3)`, [vectorLiteral, query, GENERAL_POOL]);
+
+const rankedPages = await rankPages(query, pageCandidates, rerank);
+
+const rawPool = [...new Map([...nodeMatchRows, ...factCandidates].map((r) => [r.id, r])).values()];
+// El recuerdo va en el texto que ve el reranker: un registro que nunca nombra su
+// proyecto (atlas-2026 habla de "Jane Doe", nunca de "Atlas") queda mal puntuado
+// frente a una pregunta que sí lo nombra.
+const ranked = await rerankTop(rawPool, (f) => (f.memories ? `[${f.memories}] ${f.claim}` : f.claim), MAX_RECORDS);
+const kept = ranked.filter((r) => r.score >= ranked[0].score * MIN_RELATIVE_SCORE);
+const bestRecordScore = ranked[0]?.score ?? 0;
+const { shown: pages, related: relatedPage } = relevantPages(rankedPages, bestRecordScore);
+
+// Un complemento suele ser poco relevante a la pregunta literal, así que el corte
+// puede dejarlo fuera aunque su registro base sí haya pasado, y al revés
+// (2026-09-15, 2026-10-10). Se reinserta el que falte, junto al registro del que
+// depende y con su mismo puntaje: es la misma información continuada.
+const shownIds = new Set(kept.map((r) => r.id));
+const records = [];
+for (const r of kept) {
+  records.push(r);
+  for (const c of rawPool) {
+    const linked = (c.complements != null && Number(c.complements) === Number(r.id))
+      || (r.complements != null && Number(r.complements) === Number(c.id));
+    if (!linked || shownIds.has(c.id)) continue;
     records.push({ ...c, score: r.score });
     shownIds.add(c.id);
   }
 }
 
-// Verificación de vigencia (2026-09-23, portado desde D:\MyBrain, ver
-// segundo-cerebro #1149/#1151/#1152, caso real #699 vs #882): un resultado
-// con buen score de similitud puede venir de un registro que YA fue
-// superado por otro más reciente del mismo recuerdo que el ranking por
-// similitud no trajo (vocabulario distinto, mismo hecho). Chequeo
-// determinístico y barato, sin LLM: por cada recuerdo tocado por lo
-// mostrado, ¿hay registros vigentes MÁS recientes de ese mismo recuerdo?
-// records_newer_in_memory (schema.sql) es la misma función SQL que usa la
-// tool 'search' del MCP server -- una sola fuente de verdad.
-const shownMemoryMaxDate = new Map(); // memory_name -> fecha (string YYYY-MM-DD) más reciente ya mostrada
-for (const r of records) {
-  if (!r.memories) continue;
-  const dateStr = r.date.toISOString().slice(0, 10);
-  for (const m of r.memories.split(',').map((s) => s.trim()).filter(Boolean)) {
-    const prev = shownMemoryMaxDate.get(m);
-    if (!prev || dateStr > prev) shownMemoryMaxDate.set(m, dateStr);
-  }
+// Verificación de vigencia (2026-09-23): un resultado con buen puntaje puede estar superado por otro
+// posterior del mismo recuerdo que la búsqueda no trajo. Sin LLM, en dos partes
+// acotadas (2026-12-25; antes se listaba todo lo posterior de cada recuerdo
+// tocado, a veces cientos de registros, y eso era casi todo el texto):
+// 1. Los posteriores más parecidos a los primeros resultados.
+// 2. Lo último de los recuerdos detectados en la pregunta: "¿cómo va X?" necesita
+//    lo más reciente aunque no sea lo más parecido a la pregunta. Si la pregunta
+//    nombra alguno, solo de ese; los que apenas se parecen serían ruido.
+const STALE_CHECK_TOP = 5;
+const LATEST_PER_MEMORY = 3;
+const MAX_LATEST = 6;
+const exclude = new Set([...shownIds].map(Number));
+let staleWarnings = [];
+if (records.length > 0) {
+  // records_newer_similar: la misma función SQL que usa la tool 'search' del conector MCP.
+  const { rows } = await client.query(`select * from records_newer_similar($1, $2)`, [
+    records.slice(0, STALE_CHECK_TOP).map((r) => r.id),
+    [...exclude],
+  ]);
+  staleWarnings = rows;
+  for (const r of rows) exclude.add(Number(r.id));
 }
-const staleWarnings = [];
-for (const [memName, thresholdDate] of shownMemoryMaxDate) {
-  const { rows } = await client.query(`select * from records_newer_in_memory($1, $2::date)`, [memName, thresholdDate]);
-  for (const row of rows) {
-    if (!shownIds.has(Number(row.id))) staleWarnings.push({ ...row, memory_name: memName });
+const byRecency = [...nodeMatchRows].sort((a, b) => b.date - a.date || Number(b.id) - Number(a.id));
+const latest = [];
+const focusMemories = namedMemories.length > 0 ? namedMemories : [...matchedLiveNodes];
+for (const memory of focusMemories) {
+  const own = byRecency.filter((r) => (r.memories ?? '').split(', ').includes(memory));
+  // Solo entre los más recientes de verdad: si ya se mostraron, no hay nada que avisar.
+  for (const r of own.slice(0, LATEST_PER_MEMORY)) {
+    if (exclude.has(Number(r.id)) || latest.length >= MAX_LATEST) continue;
+    latest.push(r);
+    exclude.add(Number(r.id));
   }
 }
 
-console.log('--- Páginas ---');
-if (pages.length === 0) {
-  console.log('Sin resultados.');
+// Lo impreso se cuenta para el historial: el tamaño del resultado es parte de
+// lo que se mide.
+let outputChars = 0;
+const print = (line) => {
+  outputChars += line.length + 1;
+  console.log(line);
+};
+
+function printPages() {
+  if (pages.length > 0) {
+    print('\n--- páginas ---');
+    for (const r of pages) {
+      print(`\n[${r.score.toFixed(4)}] ${r.slug} (${r.type}) - actualizado ${r.updated_at.toISOString().slice(0, 10)}`);
+      print(`  ${r.title}`);
+      print(`  fuente: ${r.source_path}`);
+      const { text, partial } = pageExcerpt(r, fullContent ? PAGE_CHARS_FULL : PAGE_CHARS_TERMINAL);
+      if (partial) print(`  (fragmentos: ${text.length} de ${r.content.length} caracteres)`);
+      print(`\n${text}\n`);
+    }
+  } else if (relatedPage) {
+    print(`\n(página relacionada, no mostrada por su puntaje: ${relatedPage.slug} [${relatedPage.score.toFixed(4)}], ${relatedPage.source_path})`);
+  }
+}
+
+function printRecords() {
+  if (matchedLiveNodes.size > 0) {
+    print(`\n(recuerdo(s) detectado(s) en la pregunta: ${[...matchedLiveNodes].join(', ')}; ${nodeMatchTotal} registros vigentes. Historia completa: node scripts/db/timeline.mjs ${focusMemories[0]})`);
+  }
+
+  print('\n--- registros vigentes ---');
+  if (records.length === 0) {
+    print('Sin resultados.');
+  } else {
+    for (const r of records) {
+      const date = r.date.toISOString().slice(0, 10);
+      const scoreLabel = r.score == null ? '[recuerdo]' : `[${r.score.toFixed(4)}]`;
+      const complementsLabel = r.complements != null ? ` [complementa a #${r.complements}]` : '';
+      print(`\n${scoreLabel} #${r.id} [${date}] ${r.claim}${complementsLabel}`);
+      print(`  fuente: ${r.source} · tipo: ${r.kind}${r.memories ? ` · recuerdos: ${r.memories}` : ''}`);
+    }
+  }
+
+  if (staleWarnings.length > 0) {
+    print('\n--- ⚠ posible desactualización: registros posteriores del mismo recuerdo, parecidos a los primeros de arriba ---');
+    for (const r of staleWarnings) {
+      print(`\n#${r.id} [${r.date.toISOString().slice(0, 10)}] (posterior a #${r.similar_to}) ${r.claim}`);
+      print(`  fuente: ${r.source} · tipo: ${r.kind}${r.memories ? ` · recuerdos: ${r.memories}` : ''}`);
+    }
+  }
+  if (latest.length > 0) {
+    print('\n--- lo más reciente de los recuerdos detectados, no mostrado arriba ---');
+    for (const r of latest) {
+      print(`\n#${r.id} [${r.date.toISOString().slice(0, 10)}] ${r.claim}`);
+      print(`  fuente: ${r.source} · tipo: ${r.kind}${r.memories ? ` · recuerdos: ${r.memories}` : ''}`);
+    }
+  }
+}
+
+// Primero lo que mejor responde.
+if (pages.length > 0 && pages[0].score > bestRecordScore) {
+  printPages();
+  printRecords();
 } else {
-  for (const r of pages) {
-    console.log(`\n[${r.score.toFixed(4)}] ${r.slug} (${r.type}) - actualizado ${r.updated_at.toISOString().slice(0, 10)}`);
-    console.log(`  ${r.title}`);
-    console.log(`  fuente: ${r.source_path}`);
-    if (fullContent) console.log(`\n${r.content}\n`);
-    else console.log(`  ${r.content.replace(/\s+/g, ' ').slice(0, 200)}...`);
-  }
+  printRecords();
+  printPages();
 }
 
-if (matchedLiveNodes.size > 0) {
-  const suffix = nodeMatchTruncated ? ` (mostrando ${MAX_NODE_MATCH_FACTS} de ${nodeMatchTotal}, ver Timeline/Estado de recuerdo para el resto)` : '';
-  console.log(`\n(recuerdo(s) detectado(s) en la pregunta: ${[...matchedLiveNodes].join(', ')}${suffix})`);
-}
-
-console.log('\n--- registros vigentes ---');
-if (records.length === 0) {
-  console.log('Sin resultados.');
-} else {
-  for (const r of records) {
-    const date = r.date.toISOString().slice(0, 10);
-    const scoreLabel = r.score == null ? '[recuerdo]' : `[${r.score.toFixed(4)}]`;
-    const complementsLabel = r.complements != null ? ` [complementa a #${r.complements}]` : '';
-    console.log(`\n${scoreLabel} #${r.id} [${date}] ${r.claim}${complementsLabel}`);
-    console.log(`  fuente: ${r.source} · tipo: ${r.kind}${r.memories ? ` · recuerdos: ${r.memories}` : ''}`);
-  }
-}
-
-if (staleWarnings.length > 0) {
-  console.log('\n--- ⚠ posible desactualización: hay registros vigentes MÁS RECIENTES de estos recuerdos, no mostrados arriba ---');
-  for (const r of staleWarnings) {
-    const date = r.date.toISOString().slice(0, 10);
-    console.log(`\n#${r.id} [${date}] (${r.memory_name}) ${r.claim}`);
-    console.log(`  fuente: ${r.source} · tipo: ${r.kind}`);
-  }
-}
+const searchId = await logSearch(client, {
+  query,
+  memories: [...matchedLiveNodes],
+  records,
+  pages,
+  staleCount: staleWarnings.length + latest.length,
+  outputChars,
+  durationMs: Math.round(performance.now()), // desde que arrancó el proceso
+});
+// Por stderr: el dashboard pasa stdout tal cual al modelo que redacta la respuesta.
+if (searchId) console.error(`\n[historial] búsqueda ${searchId}. Calificar: node scripts/db/search-log.mjs --verdict ${searchId} ok|no --answer "#id"`);
 
 await client.end();

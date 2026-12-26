@@ -35,6 +35,8 @@ endpoint via `supergateway`, no code changes needed on either side.
 
 - **`scripts/db/`**, the engine. CLI scripts, one job each: `remember.mjs`
   writes a fact, `search.mjs` finds records+pages (hybrid vector+full-text),
+  `search-log.mjs` keeps an optional history of your searches (off by default)
+  and measures whether they find the right answer,
   `timeline.mjs` lists a memory's history, `merge-memories.mjs`/`memory-link.mjs`
   manage the memory graph, `doctor.mjs` checks integrity, and a dozen more.
   Every script is a normal Node CLI, run it directly, no framework.

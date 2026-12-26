@@ -55,7 +55,7 @@ const cliArgs = parseArgs(process.argv.slice(2));
 const PORT = cliArgs.port ? Number(cliArgs.port) : 4287;
 
 /** Corre un script de scripts/db/ como subproceso y captura su salida. */
-function runScript(scriptName, args, { input } = {}) {
+function runScript(scriptName, args, { input, env } = {}) {
   // windowsHide (2026-09-14, portado desde D:\UAObrain, ver registro #754):
   // sin esto, cada spawnSync abre una ventana de consola visible en
   // Windows. No hacía falta que fuera frecuente para notarse -- 14
@@ -66,6 +66,7 @@ function runScript(scriptName, args, { input } = {}) {
     cwd: DB_DIR,
     encoding: 'utf8',
     input,
+    env: { ...process.env, ...env },
     windowsHide: true,
     // maxBuffer (2026-10-02): el valor por defecto de spawnSync es 1 MiB y el JSON de
     // /api/timeline y /api/graph lo superó al crecer la base (~1.100.000 y ~1.050.000
@@ -105,7 +106,25 @@ app.get('/favicon.svg', (c) => {
 app.get('/api/search', (c) => {
   const q = c.req.query('q');
   if (!q) return c.json({ ok: false, error: 'falta ?q=' }, 400);
-  return respond(c, runScript('search.mjs', [q, '--full']));
+  return respond(c, runScript('search.mjs', [q, '--full'], { env: { SEARCH_CHANNEL: 'dashboard' } }));
+});
+
+// Historial de búsquedas (tabla search_log): lista, calificación e interruptor.
+app.get('/api/search-log', (c) => respond(c, runScript('search-log.mjs', ['--json', '--limit', '30'])));
+app.post('/api/search-log/verdict', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (!Number.isInteger(body?.id) || !['ok', 'no', 'none'].includes(body?.verdict)) {
+    return c.json({ ok: false, error: 'faltan id (numero) y verdict (ok|no|none)' }, 400);
+  }
+  const args = ['--verdict', String(body.id), body.verdict];
+  if (body.answer) args.push(`--answer=${body.answer}`);
+  return respond(c, runScript('search-log.mjs', args));
+});
+// El historial viene apagado de fábrica porque guarda lo que la persona pregunta.
+app.post('/api/search-log/enabled', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (typeof body?.enabled !== 'boolean') return c.json({ ok: false, error: 'falta enabled (true|false)' }, 400);
+  return respond(c, runScript('search-log.mjs', [body.enabled ? '--on' : '--off', '--json'], { env: { SEARCH_CHANNEL: 'dashboard' } }));
 });
 
 // Toma resultados YA obtenidos de /api/search (el frontend los pasa, no se

@@ -5,6 +5,43 @@ compara el `VERSION` local contra el último tag de `oscampo/2oBrain` --
 lee esto antes de aplicar una actualización para saber qué esperar, no
 asumas que es solo un número.
 
+## v0.13.0 (2026-12-25)
+
+**La búsqueda devuelve menos texto y mejor ordenado, y puedes llevar un historial de
+búsquedas para saber si acierta.** El historial viene apagado: nadie guarda lo que
+preguntas hasta que tú lo enciendas.
+
+- **Una sola lista por puntaje.** Los registros del recuerdo que nombra la pregunta y
+  los de la búsqueda general compiten juntos, con un máximo de 15. Antes los del
+  recuerdo iban siempre primero, aunque la respuesta estuviera más abajo.
+- **Las páginas salen solo cuando responden, y en fragmentos.** Antes salía siempre al
+  menos una, completa, aunque no viniera al caso. Si una tiene relación pero no alcanza
+  el puntaje, se nombra sin mostrar su texto. Para verla completa: `--full` en
+  `search.mjs`, `full_pages: true` en el conector.
+- **Los avisos de "posible desactualización"** muestran solo registros posteriores y
+  parecidos a los primeros resultados, no todo lo reciente del recuerdo.
+- **Historial de búsquedas, opcional.** Guarda la pregunta, los identificadores y los
+  puntajes de lo que salió, nunca el texto devuelto, y solo en tu propia base. Se
+  enciende o se apaga en el dashboard (Buscar -> Historial de búsquedas) o con
+  `node scripts/db/search-log.mjs --on` y `--off`. Es un solo interruptor para los
+  scripts, el dashboard y el conector. Apagarlo no borra lo ya anotado.
+- **¿Sirvió?** Con el historial encendido, cada búsqueda se puede calificar en el
+  dashboard o con `search-log.mjs --verdict`. `search-log.mjs --eval` repite las
+  preguntas que ya tienen respuesta conocida y dice en qué puesto sale cada una.
+- **Medido** en una instalación en uso, con 39 preguntas de respuesta conocida: la
+  respuesta quedó entre las 5 primeras en 32 (antes 12) y el texto devuelto en la
+  terminal bajó de 219.000 a 28.500 caracteres de media. El puntaje mínimo de las
+  páginas se ajustó con el reordenador de Voyage, el que viene por defecto. Con otro
+  no está medido.
+- **Probado** en una base vacía y al actualizar desde la 0.12.10, con los scripts y el
+  dashboard reales. La Edge Function se probó en local con búsquedas reales, también
+  contra una base sin el esquema nuevo: responde igual y solo deja un aviso en su log.
+
+Para actualizar: trae el código, corre `node scripts/db/apply-schema.mjs` (agrega la
+tabla `search_log` y dos funciones, no toca tus datos), reinicia el dashboard si está
+abierto y vuelve a desplegar la Edge Function `mcp-server`. Sin aplicar el esquema,
+`search.mjs` y el dashboard fallan al buscar.
+
 ## v0.12.10 (2026-12-25)
 
 **Los recuerdos nuevos ya reciben su embedding de identidad.** La búsqueda lo usa para
