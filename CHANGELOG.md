@@ -5,6 +5,17 @@ compara el `VERSION` local contra el último tag de `oscampo/2oBrain` --
 lee esto antes de aplicar una actualización para saber qué esperar, no
 asumas que es solo un número.
 
+## v0.13.2 (2026-12-26)
+
+**Los enlaces para cambiar de idioma en los README abren siempre la versión actual.**
+Apuntaban a una copia fija y antigua de cada archivo. No cambia nada en los scripts ni en
+la base de datos.
+
+- **Actualizar una instalación funciona igual que antes:** Claude trae la versión nueva y
+  copia los archivos. Las instrucciones ya no ofrecen `git merge` como alternativa.
+- **Si tienes un clon propio de este repositorio hecho antes de esta versión,** clónalo de
+  nuevo: `git pull` ya no sirve ahí, porque el historial publicado se rehízo.
+
 ## v0.13.1 (2026-12-26)
 
 **Se quita la opción de reordenar los resultados con OpenRouter.** El modelo gratis que

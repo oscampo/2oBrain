@@ -994,9 +994,9 @@ sola.
    aplicar sin tanta ceremonia (mismo criterio de "el trabajo lo haces tú"
    de siempre, pero avísale qué vas a actualizar antes de hacerlo, también
    en lenguaje simple); `CLAUDE.md` siempre a mano, según el punto 2.
-4. Aplica los cambios seguros (`git checkout FETCH_HEAD -- <rutas>` o un
-   merge si el histórico diverge poco, tu criterio según qué tan limpio
-   salga), corre `npm install` de nuevo por si hay dependencias nuevas, y
+4. Aplica los cambios seguros con `git checkout FETCH_HEAD -- <rutas>`, nunca
+   con `git merge` ni `git pull` (el historial de las instalaciones anteriores a
+   la v0.13.2 ya no coincide con el publicado), corre `npm install` de nuevo por si hay dependencias nuevas, y
    verifica con `node scripts/db/doctor.mjs` antes de darlo por
    completado.
 5. **Si el diff toca `supabase/functions/mcp-server/`, actualizar el
