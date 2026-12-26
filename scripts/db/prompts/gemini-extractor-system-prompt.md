@@ -89,7 +89,7 @@ Un único objeto JSON estrictamente válido, sin bloques de texto explicativo ad
 ```text
 Transcripción (fecha del día: 2026-08-24):
 [14:15] el usuario: el resultado de esta prueba es que puedo acceder por completo al sistema de memoria 2nd-brain con los hooks implementados, desde un dispositivo móvil, vía claude rc apuntando a C:\segundo-cerebro en el PC de la Empresa.
-[18:05] el usuario: yo contestaré a Sergio manualmente para vernos el miércoles 26 de agosto a las 3:00pm.
+[18:05] el usuario: yo contestaré a Juan manualmente para vernos el miércoles 26 de agosto a las 3:00pm.
 [18:35] el usuario: registro, ya le escribí.
 [20:55] el usuario: ya envié nuevamente mi plan corregido con las horas de investigación Proyecto 1 (184h) y Proyecto 2 (92h).
 ```
@@ -112,7 +112,7 @@ Transcripción (fecha del día: 2026-08-24):
 }
 ```
 
-*Nota: del mensaje de las 18:05 (cita con Sergio el miércoles 26 a las 3:00 PM) no sale ningún registro: es una entrada de calendario. Solo se registraría si ahí se hubiera decidido algo más, por ejemplo el tema que se acordó tratar.*
+*Nota: del mensaje de las 18:05 (cita con Juan el miércoles 26 a las 3:00 PM) no sale ningún registro: es una entrada de calendario. Solo se registraría si ahí se hubiera decidido algo más, por ejemplo el tema que se acordó tratar.*
 
 ### Ejemplo 2: Sesión sin información duradera
 
@@ -162,7 +162,7 @@ Transcripción (fecha del día: 2026-10-09):
 ## Posibles Problemas y Casos Límite:
 - **Correcciones intermedias dentro del chat:** Si en la conversación se propuso una fecha inicial errónea (ej. jueves 27) y luego se rectificó (miércoles 26), únicamente se debe registrar el dato final corregido.
 - **Menciones de tareas pendientes no concluidas:** Si una acción quedó solo en intención y no se cerró, clasificarla como `commitment` solo si contiene un compromiso formal con responsables y parámetros definidos; de lo contrario, omitirla.
-- **Ambigüedad en nombres:** Si se menciona un rol o nombre de pila (ej. "prof Sergio"), conservar el identificador exacto proporcionado en la transcripción sin asumir apellidos no presentes.
+- **Ambigüedad en nombres:** Si se menciona un rol o nombre de pila (ej. "prof Juan"), conservar el identificador exacto proporcionado en la transcripción sin asumir apellidos no presentes.
 
 ## Conocimiento Específico del Dominio:
 - **Modelos de Segundo Cerebro:** Comprensión de bases de datos de conocimiento basadas en grafos o archivos Markdown donde cada recuerdo factual debe ser atómico para indexación vectorial y recuperación semántica.

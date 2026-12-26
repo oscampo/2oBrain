@@ -5,6 +5,12 @@ compara el `VERSION` local contra el último tag de `oscampo/2oBrain` --
 lee esto antes de aplicar una actualización para saber qué esperar, no
 asumas que es solo un número.
 
+## v0.13.3 (2026-12-26)
+
+**Los ejemplos y las notas usan nombres genéricos.** Cambian tres ejemplos de las
+instrucciones con las que se extraen los registros y una nota antigua de este archivo. No
+cambia el funcionamiento de los scripts ni la base de datos.
+
 ## v0.13.2 (2026-12-26)
 
 **Los enlaces para cambiar de idioma en los README abren siempre la versión actual.**
@@ -1000,7 +1006,7 @@ para cualquier instalación existente, no solo un fix interno.
 Sin migración de `schema.sql`. Cambio solo en `CLAUDE.md` (guion de la
 entrevista de instalación, Fase 6), no en scripts. Motivado por un uso real
 distinto al de Oscar: evaluar 2oBrain como backend de memoria para un
-agente/personaje (Cora, oscampo/KR) en vez de para una persona -- ninguna
+agente/personaje en vez de para una persona -- ninguna
 de las 4 ramas fijas del checklist (Trabajo/Personal/Estudio/Comunidad)
 aplica a ese caso, y la única vía existente para categorías fuera de esas 4
 ("Otro") solo permitía una raíz sin hijos.
@@ -1013,7 +1019,7 @@ aplica a ese caso, y la única vía existente para categorías fuera de esas 4
   y mismo esquema de sufijo `<subcategoría>-<categoría>` que ya usan las
   demás ramas, para evitar colisión de nombres entre categorías (los
   nombres de recuerdo son únicos globales, no por rama).
-- Sin implementación para Cora todavía (queda para después del cierre de
+- Sin implementación para ese caso todavía (queda para después del cierre de
   exámenes/calificaciones del semestre) -- este cambio solo deja la
   entrevista lista para ese caso y para cualquier otro uso atípico futuro.
 
