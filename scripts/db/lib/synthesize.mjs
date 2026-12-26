@@ -7,7 +7,7 @@
 // que classify-duplicate.mjs y extract-records.mjs, nada nuevo que
 // configurar): Ollama Cloud (gpt-oss:20b-cloud), Gemini
 // (gemini-flash-latest) y OpenRouter (posibilidad real de elegir
-// proveedor también acá, no solo en clasificadores/extracción/rerank).
+// proveedor también acá, no solo en clasificadores/extracción).
 // "Claude" quedó fuera a propósito (decisión del usuario, 2026-08-28): requeriría
 // ANTHROPIC_API_KEY, facturada aparte de la suscripción de Claude Code, no
 // configurada. Si se agrega después, va aquí mismo como un cuarto 'case'.

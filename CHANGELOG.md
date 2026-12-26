@@ -5,6 +5,25 @@ compara el `VERSION` local contra el último tag de `oscampo/2oBrain` --
 lee esto antes de aplicar una actualización para saber qué esperar, no
 asumas que es solo un número.
 
+## v0.13.1 (2026-12-26)
+
+**Se quita la opción de reordenar los resultados con OpenRouter.** El modelo gratis que
+usaba dejó de existir allí, así que con `RERANK_PROVIDER=openrouter` toda búsqueda con
+resultados fallaba. Si nunca pusiste esa línea en tu `.env`, no cambia nada para ti.
+
+- **El reordenamiento va siempre por Voyage**, la misma clave que ya hacía falta para los
+  embeddings. Si tu `.env` conserva la opción, la búsqueda funciona con Voyage y te avisa
+  de que puedes borrar esa línea.
+- **Por qué no se cambió por otro modelo gratis:** el que lo reemplaza en OpenRouter no
+  respondió en ninguna de las 7 pruebas del 26 de diciembre, y su ficha dice que registra
+  lo que recibe y pide no enviarle datos personales.
+- **Lo que pierdes si la usabas:** sin tarjeta en la cuenta, Voyage permite muy pocas
+  peticiones por minuto. Varias búsquedas seguidas pueden dar un error 429; espera un
+  minuto y repite.
+- `OPENROUTER_API_KEY` sigue sirviendo para clasificadores, extracción y deepSweep.
+
+Para actualizar: trae el código. No hay cambios de esquema ni del conector.
+
 ## v0.13.0 (2026-12-25)
 
 **La búsqueda devuelve menos texto y mejor ordenado, y puedes llevar un historial de
